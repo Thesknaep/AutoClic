@@ -25,8 +25,8 @@ android {
         applicationId = "com.autoclic.app"
         minSdk = 26          // mantener el dedo (continueStroke) requiere Android 8.0+
         targetSdk = 34
-        versionCode = 10
-        versionName = "2.7"
+        versionCode = 11
+        versionName = "2.8"
     }
 
     signingConfigs {

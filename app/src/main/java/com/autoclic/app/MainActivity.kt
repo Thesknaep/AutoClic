@@ -210,6 +210,8 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER; setOnClickListener { renderSetup() }
                 })
             }
+            gap(22)
+            addView(footer())
         }
     }
 
@@ -423,6 +425,56 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0)
             })
         }
+    }
+
+    // ---------------- Pie: actualización y firma ----------------
+
+    private fun footer() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        val pending = Updater.pending(context)
+        addView(Ui.card(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(Ui.iconBubble(context, "🔄", Ui.BG, 40).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(12) })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(Ui.text(context, if (pending != null) "Versión $pending disponible" else "AutoClic ${Updater.current(context)}", 16f, bold = true))
+                    addView(Ui.text(context, if (pending != null) "Tienes la ${Updater.current(context)}" else "Estás en la última versión conocida", 13f, Ui.TEXT2))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            gap(10)
+            addView(if (pending != null) Ui.primaryButton(context, "⬇  Actualizar ahora", Ui.ACCENT) { startUpdate() }
+            else Ui.secondaryButton(context, "🔄  Buscar actualizaciones") {
+                Toast.makeText(context, "Revisando…", Toast.LENGTH_SHORT).show()
+                Updater.check(this@MainActivity, manual = true) { r, msg ->
+                    runOnUiThread {
+                        render()
+                        if (r != null && Updater.newer(r.version, Updater.current(this@MainActivity))) startUpdate()
+                        else Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+            gap(6)
+            addView(switchRow("Mantener siempre actualizada", "Descarga e instala sola cada versión nueva (cuando no hay un perfil funcionando)",
+                Store.updAuto(context) && Store.updCheck(context)) { on ->
+                Store.setUpdAuto(this@MainActivity, on)
+                if (on) Store.setUpdCheck(this@MainActivity, true)
+                Updater.schedule(this@MainActivity)
+                if (on && Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                    Toast.makeText(this@MainActivity, "Permite a AutoClic instalar apps para que pueda actualizarse sola", Toast.LENGTH_LONG).show()
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+                }
+            })
+        })
+        gap(16)
+        addView(Ui.text(context, "THESKNAEP", 15f, Ui.ACCENT, bold = true).apply {
+            gravity = Gravity.CENTER; letterSpacing = 0.25f
+        })
+        addView(Ui.text(context, "AutoClic ${Updater.current(context)} · creado por THESKNAEP", 12f, Ui.TEXT2).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(2), 0, dp(8))
+            setOnClickListener { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.PAGE))) } }
+        })
     }
 
     // ---------------- Actualizaciones ----------------

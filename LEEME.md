@@ -1,4 +1,4 @@
-# AutoClic 2.7
+# AutoClic 2.8
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -37,6 +37,8 @@ Requiere **Android 8.0 o superior**.
 - **Cuida el teléfono**: pausa si la batería pasa de 45 °C y avisa si queda poca batería
   sin cargador o si la pantalla quedó bloqueada.
 - **🧪 Probar todo**: en el panel, hace cada acción una vez y te dice cuál funcionó.
+- **Actualizar desde el inicio** (nuevo en 2.8): al final de la pantalla de inicio hay un botón
+  para buscar o instalar la última versión y el interruptor "Mantener siempre actualizada".
 - **🔒 Zona privada** (nuevo en 2.7, ⚙️): perfiles que solo se ven con usuario y contraseña.
   Los creas tú en tu teléfono; se guardan cifrados (PBKDF2) y nunca están en el código ni en
   GitHub. Se cierra sola al salir de la app más de 1 minuto. Si la olvidas, solo se puede
@@ -72,7 +74,7 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.7.apk`
+   `adb install -r AutoClic-v2.8.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 
@@ -100,3 +102,7 @@ Huella de la firma oficial (SHA-256):
 Tus perfiles, grabaciones, capturas e historial nunca salen del teléfono. Desde la 2.5, AutoClic usa internet solo para buscar y descargar sus actualizaciones en GitHub (se puede apagar). Está pensada para tus propios
 servidores o donde el anti-AFK esté permitido, y no intenta esconderse de sistemas
 anti-trampas. Respeta las reglas de cada servidor.
+
+---
+
+Creado por **THESKNAEP**.
