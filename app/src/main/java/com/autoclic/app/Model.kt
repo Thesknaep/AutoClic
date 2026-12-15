@@ -60,6 +60,11 @@ class Profile(
     var dcScreens: MutableList<DcScreen> = mutableListOf(),   // pantallas marcadas, cada una con su acción
     var dcEverySec: Int = 20,
     var dcMin: Int = 80,                       // parecido mínimo (%) para decir "desconectado"
+    // Horario: solo funciona entre schedFrom y schedTo (minutos del día) los días marcados
+    var schedOn: Boolean = false,
+    var schedFrom: Int = 18 * 60,
+    var schedTo: Int = 3 * 60,
+    var schedDays: Int = 0b1111111,            // bit 0 = lunes … bit 6 = domingo
     // Pantalla
     var keepScreenOn: Boolean = true,
     var dimScreen: Boolean = false,
@@ -68,6 +73,28 @@ class Profile(
     var markers: MutableMap<String, IntArray> = mutableMapOf(),
 ) {
     val hasDcRef get() = dcScreens.isNotEmpty()
+
+    /** ¿Está dentro del horario en este momento? (Si el horario cruza la medianoche, cuenta el día en que empezó.) */
+    fun inSchedule(now: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+        if (!schedOn) return true
+        val m = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+        val dow = (now.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7          // lunes = 0
+        fun day(d: Int) = schedDays and (1 shl ((d + 7) % 7)) != 0
+        return when {
+            schedFrom == schedTo -> day(dow)
+            schedFrom < schedTo -> m in schedFrom until schedTo && day(dow)
+            m >= schedFrom -> day(dow)
+            m < schedTo -> day(dow - 1)
+            else -> false
+        }
+    }
+
+    fun schedText(): String {
+        val names = listOf("L", "M", "X", "J", "V", "S", "D")
+        val days = if (schedDays == 0b1111111) "todos los días"
+        else names.filterIndexed { i, _ -> schedDays and (1 shl i) != 0 }.joinToString(" ")
+        return "${hhmm(schedFrom)} a ${hhmm(schedTo)} · $days"
+    }
 
     val commandList get() = commands.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -92,7 +119,8 @@ class Profile(
             else -> mode.title
         }
         val game = if (gamePkg.isNotEmpty()) " · $gameLabel" else ""
-        return "$what · cada ${fmtInterval(intervalSec)}$game"
+        val sched = if (schedOn) " · ${hhmm(schedFrom)}–${hhmm(schedTo)}" else ""
+        return "$what · cada ${fmtInterval(intervalSec)}$game$sched"
     }
 
     fun copy(): Profile = fromJson(toJson())
@@ -112,6 +140,7 @@ class Profile(
         put("reconnect", groupsToJson(reconnect))
         put("dcOn", dcOn); put("dcEverySec", dcEverySec); put("dcMin", dcMin)
         put("dcScreens", JSONArray().also { a -> dcScreens.forEach { a.put(it.toJson()) } })
+        put("schedOn", schedOn); put("schedFrom", schedFrom); put("schedTo", schedTo); put("schedDays", schedDays)
         put("keepScreenOn", keepScreenOn); put("dimScreen", dimScreen); put("takeControlMin", takeControlMin)
         put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().also { a -> v.forEach { a.put(it) } }) } })
     }
@@ -153,6 +182,10 @@ class Profile(
                 dcScreens = DcScreen.listFrom(o),
                 dcEverySec = o.optInt("dcEverySec", d.dcEverySec),
                 dcMin = o.optInt("dcMin", d.dcMin),
+                schedOn = o.optBoolean("schedOn", d.schedOn),
+                schedFrom = o.optInt("schedFrom", d.schedFrom),
+                schedTo = o.optInt("schedTo", d.schedTo),
+                schedDays = o.optInt("schedDays", d.schedDays),
                 keepScreenOn = o.optBoolean("keepScreenOn", d.keepScreenOn),
                 dimScreen = o.optBoolean("dimScreen", d.dimScreen),
                 takeControlMin = o.optInt("takeControlMin", d.takeControlMin),
@@ -251,6 +284,8 @@ class DcScreen(
         }
     }
 }
+
+fun hhmm(min: Int) = "%02d:%02d".format(min / 60, min % 60)
 
 fun fmtInterval(sec: Int): String = when {
     sec < 60 -> "$sec s"

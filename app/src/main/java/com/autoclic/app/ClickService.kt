@@ -39,7 +39,7 @@ class ClickService : AccessibilityService() {
             private set
     }
 
-    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, PAUSED, COOLING, REOPENING, RECONNECTING, TESTING, RECORDING }
+    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, PAUSED, COOLING, SLEEPING, REOPENING, RECONNECTING, TESTING, RECORDING }
 
     private sealed class Item {
         class Gest(val groups: List<Group>) : Item()
@@ -151,6 +151,14 @@ class ClickService : AccessibilityService() {
         closeAll(user = false)
     }
 
+    /** Para el botón de ajustes rápidos: 0 = nada abierto, 1 = funcionando, 2 = en pausa. */
+    val tileMode get() = when {
+        !isRunning -> 0
+        state == State.PAUSED || state == State.CONTROL -> 2
+        else -> 1
+    }
+    val tileText get() = lastNotif
+
     val isRunning get() = state != State.SETUP && state != State.RECORDING && state != State.TESTING
 
     // ---------------- Abrir / cerrar un perfil ----------------
@@ -214,6 +222,7 @@ class ClickService : AccessibilityService() {
     }
 
     private fun stopRun() {
+        handler.post { QuickTile.refresh(this) }
         cancelCycle()
         handler.removeCallbacks(tick)
         if (state != State.RECORDING) state = State.SETUP
@@ -260,6 +269,7 @@ class ClickService : AccessibilityService() {
                 Journal.add(this, "▶ Reanudado desde la notificación"); updateStatus()
             }
             "stop" -> { closeAll(); }
+            "toggle" -> remote(if (state == State.PAUSED || state == State.CONTROL) "resume" else "pause")
         }
     }
 
@@ -279,8 +289,20 @@ class ClickService : AccessibilityService() {
             val t = now()
             val screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
 
+            // Horario: fuera de las horas elegidas descansa (sin tocar nada) y vuelve solo.
+            val inSched = p.inSchedule()
+            if (!inSched && (state == State.WAITING || state == State.OUTSIDE)) {
+                cancelCycle(); state = State.SLEEPING
+                Journal.add(this@ClickService, "🌙 Fuera de horario: descansa hasta las ${hhmm(p.schedFrom)}")
+                applyScreenFlags()
+            } else if (inSched && state == State.SLEEPING) {
+                state = State.WAITING; nextAt = t + 5000; dcNextAt = t + 15_000; outsideSince = 0
+                Journal.add(this@ClickService, "☀️ Empieza el horario: vuelve a funcionar")
+                applyScreenFlags()
+            }
+
             // Vigilar que el juego esté en pantalla.
-            if (p.gamePkg.isNotEmpty() && state !in setOf(State.REOPENING, State.RECONNECTING, State.CONTROL, State.PAUSED, State.COOLING) && screenOn) {
+            if (p.gamePkg.isNotEmpty() && state !in setOf(State.REOPENING, State.RECONNECTING, State.CONTROL, State.PAUSED, State.COOLING, State.SLEEPING) && screenOn) {
                 val inGame = foregroundPkg() == p.gamePkg
                 if (!inGame) {
                     if (outsideSince == 0L) outsideSince = t
@@ -901,6 +923,7 @@ class ClickService : AccessibilityService() {
             State.CONTROL -> "Tu control · ${clock(controlUntil - t)}"
             State.PAUSED -> "En pausa"
             State.COOLING -> "Enfriando el teléfono…"
+            State.SLEEPING -> "Descanso · vuelve ${hhmm(p.schedFrom)}"
             State.REOPENING -> "Abriendo el juego…"
             State.RECONNECTING -> "Reconectando…"
             else -> ""
@@ -914,11 +937,16 @@ class ClickService : AccessibilityService() {
             State.CONTROL -> "Tienes el control"
             State.PAUSED -> "En pausa"
             State.COOLING -> "En pausa: el teléfono está caliente"
+            State.SLEEPING -> "Fuera de horario: vuelve a las ${hhmm(p.schedFrom)}"
             State.REOPENING -> "Abriendo el juego…"
             State.RECONNECTING -> "Reconectando…"
             else -> "Listo para iniciar"
         }
-        if (notif != lastNotif) { lastNotif = notif; KeepAliveService.update(notif, state == State.PAUSED || state == State.CONTROL) }
+        if (notif != lastNotif) {
+            lastNotif = notif
+            KeepAliveService.update(notif, state == State.PAUSED || state == State.CONTROL)
+            QuickTile.refresh(this)
+        }
         dotView?.background = Ui.rounded(when {
             warn -> Ui.RED
             state == State.WAITING -> Ui.GREEN_LIGHT
@@ -949,7 +977,7 @@ class ClickService : AccessibilityService() {
         val on = isRunning && p != null
         lp.flags = if (on && p!!.keepScreenOn) lp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         else lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
-        lp.screenBrightness = if (on && p!!.dimScreen) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        lp.screenBrightness = if (on && (p!!.dimScreen || state == State.SLEEPING)) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         runCatching { wm.updateViewLayout(v, lp) }
     }
 

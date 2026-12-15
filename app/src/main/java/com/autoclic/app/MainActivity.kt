@@ -688,6 +688,9 @@ class MainActivity : Activity() {
         })
         if (p.gamePkg.isEmpty()) return@apply
 
+        addView(toggleBlock("🕐", "Horario", "Solo funciona en las horas y días que elijas; fuera de ellas descansa", p.schedOn,
+            { p.schedOn = it }) { b -> scheduleOptions(b, p) })
+
         addView(Ui.text(context, "Si algo falla", 15f, bold = true).apply { setPadding(dp(2), dp(16), 0, dp(8)) })
 
         addView(toggleBlock("🔄", "Reabrir el juego si se cierra", "Si se cae o se cierra, lo vuelve a abrir solo", p.reopen,
@@ -696,7 +699,7 @@ class MainActivity : Activity() {
             b.addView(Ui.chipRow(this@MainActivity, listOf(1, 3, 5, 10).map { m -> Ui.chip(this@MainActivity, "$m min", p.reopenAfterMin == m) { p.reopenAfterMin = m; rerender() } }))
         })
 
-        addView(toggleBlock("📡", "Reconectar si el servidor me saca", "Reconoce la pantalla de desconexión y vuelve a entrar", p.dcOn,
+        addView(toggleBlock("📡", "Reconocer pantallas (desconexión, expulsión…)", "Al ver una pantalla marcada: reconecta, se detiene o te avisa", p.dcOn,
             { p.dcOn = it }) { b -> disconnectOptions(b, p) })
 
         if (p.reopen || p.dcOn) {
@@ -795,6 +798,31 @@ class MainActivity : Activity() {
             renderEditor(p, keepScroll = true)
         }, onCancel = { pickingBmp = null; renderEditor(p, keepScroll = true) })
         setContentView(FrameLayout(this).apply { fitsSystemWindows = true; setBackgroundColor(android.graphics.Color.BLACK); addView(v) })
+    }
+
+    private fun scheduleOptions(b: LinearLayout, p: Profile) {
+        fun pick(min: Int, set: (Int) -> Unit) {
+            android.app.TimePickerDialog(this, { _, h, m -> set(h * 60 + m); rerender() }, min / 60, min % 60, true).show()
+        }
+        b.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+            addView(Ui.text(context, "Desde", 14f, Ui.TEXT2).apply { setPadding(0, 0, dp(8), 0) })
+            addView(Ui.chip(context, "🕐 ${hhmm(p.schedFrom)}", true) { pick(p.schedFrom) { p.schedFrom = it } })
+            addView(Ui.text(context, "hasta", 14f, Ui.TEXT2).apply { setPadding(dp(12), 0, dp(8), 0) })
+            addView(Ui.chip(context, "🕐 ${hhmm(p.schedTo)}", true) { pick(p.schedTo) { p.schedTo = it } })
+        })
+        b.addView(sub("Días"))
+        val names = listOf("L", "M", "X", "J", "V", "S", "D")
+        b.addView(Ui.chipRow(this, names.mapIndexed { i, n ->
+            Ui.chip(this, n, p.schedDays and (1 shl i) != 0) {
+                val next = p.schedDays xor (1 shl i)
+                if (next != 0) { p.schedDays = next; rerender() }
+            }
+        }))
+        val cross = if (p.schedFrom > p.schedTo) " Cruza la medianoche: cuenta el día en que empieza." else ""
+        b.addView(Ui.text(this, "Ahora: ${p.schedText()}.$cross Fuera de horario no toca nada y baja el brillo; vuelve solo a la hora indicada.",
+            12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
     }
 
     private fun moreOptions(box: LinearLayout, p: Profile) {
