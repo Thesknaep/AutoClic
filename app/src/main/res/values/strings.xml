@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AutoClic</string>
+    <string name="acc_desc">AutoClic usa este permiso solo para tocar la pantalla en el punto que tú elijas, cada cierto tiempo. No lee el contenido de la pantalla.</string>
+</resources>
