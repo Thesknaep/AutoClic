@@ -183,6 +183,7 @@ class MainActivity : Activity() {
             val done = steps.count { Phone.isDone(context, it) }
             Updater.pending(context)?.let { v -> addView(updateCard(v)) }
             if (ClickService.instance != null && (done < steps.size || Phone.missing(context).isNotEmpty())) addView(setupCard(done, steps.size))
+            if (Lock.enabled) addView(privateCard())
 
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -282,6 +283,26 @@ class MainActivity : Activity() {
     // =====================================================================
     // ZONA PRIVADA (usuario y contraseña)
     // =====================================================================
+
+    /** Tarjeta grande en el inicio para entrar a la zona privada. */
+    private fun privateCard() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = Ui.gradient(android.graphics.Color.rgb(55, 71, 79), android.graphics.Color.rgb(33, 33, 33), dp(22).toFloat())
+        setPadding(dp(18), dp(18), dp(18), dp(18))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+        addView(Ui.text(context, "🔒", 34f).apply {
+            gravity = Gravity.CENTER
+            background = Ui.rounded(Ui.WHITE_GLASS, dp(30).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(14) }
+        })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(context, "Zona privada", 19f, Ui.WHITE, bold = true))
+            addView(Ui.text(context, if (Lock.unlocked || Lock.isRemembered(context)) "Toca para entrar" else "Con usuario y contraseña", 13.5f, Ui.WHITE_SOFT))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(Ui.text(context, "›", 28f, Ui.WHITE))
+        setOnClickListener { openPrivate() }
+    }
 
     /** Entrada oculta (mantener presionada la firma THESKNAEP). Solo existe si esta versión trae la cuenta del autor. */
     private fun openPrivate() {
