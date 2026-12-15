@@ -1,48 +1,43 @@
-# AutoClic: auto-clic para Android
+# AutoClic 2.0
 
-Toca la pantalla en el punto que elijas cada cierto tiempo (segundos, minutos u horas).
+Toques automáticos para Android, pensados para mantener activo un personaje en un juego
+(por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
 
-## Funciones
-- **Intervalo libre**: cualquier número en segundos, minutos u horas (ej.: 30 minutos, 10 minutos, 45 segundos).
-- **Acciones**: toque simple, doble toque, triple toque, mantener presionado (duración ajustable) y deslizar del punto 1 al punto 2.
-- **Deslizar por dirección**: izquierda ← (pasar adelante), derecha → (volver), arriba ↑ (siguiente video), abajo ↓ (actualizar). Empieza en el círculo rojo.
-- **Secuencia grabada**: graba tus propios toques y deslizamientos (con las pausas entre ellos) y los repite todos, en orden, en cada intervalo.
-- **Variación aleatoria del tiempo** (± %): para que no sea siempre exacto.
-- **Variación aleatoria de la posición** (± px): cada toque cae en un punto un poco distinto.
-- **Límite de repeticiones**: se detiene solo después de N acciones.
-- **Mantener la pantalla encendida** mientras funciona (con la pantalla apagada Android no deja tocar).
-- **Panel flotante** que se puede mover, con cuenta regresiva y contador.
+Requiere **Android 8.0 o superior**.
 
-Requiere Android 7.0 o superior.
+## Lo que hace
+- **Perfiles**: guarda varias configuraciones y las inicias con un toque (▶).
+- **Anti-AFK**: en cada ciclo hace 1 o 2 acciones al azar:
+  - 🚶 dar pasos con el joystick y volver al mismo lugar,
+  - 🎥 girar la cámara,
+  - 🔘 tocar un botón (ej. agacharse) y volver a tocarlo,
+  - 💬 escribir uno de tus comandos en el chat (ej. `/anim 1`),
+  - 📍 al final, caminar contra una esquina para quedar siempre en el mismo punto.
+- **Toque, doble toque, mantener y deslizar** (↑ ↓ ← → o de un punto a otro).
+- **Grabación**: repite lo que tú hagas, con varios dedos a la vez y con las pausas reales.
+- **Vigila el juego**: se pausa si sales y sigue al volver; si el juego se cierra, lo reabre
+  y repite tus toques de reconexión.
+- **✋ Tomar control**: pausa unos minutos para que juegues tú; después sigue sola.
+- Pantalla encendida, brillo al mínimo, tiempo variable para que no sea siempre exacto.
 
-## Compilar
-**Opción fácil:** abre la carpeta `AutoClic` en Android Studio, espera a que sincronice y usa
-*Build → Build App Bundle(s) / APK(s) → Build APK(s)*. El APK queda en
-`app/build/outputs/apk/debug/app-debug.apk`.
+## Instalar
+**Xiaomi (y otros con Google Play Protect):** instala desde el PC con USB:
+1. Ajustes → Sobre el teléfono → toca 7 veces **Versión de OS**.
+2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
+   e **Instalar vía USB**.
+3. Conecta el teléfono, acepta el aviso y ejecuta:
+   `adb install -r AutoClic-v2.0.apk`
 
-## Instalar y activar en el teléfono
-1. Copia el APK al teléfono e instálalo (permite "instalar apps de origen desconocido").
-2. Abre AutoClic y pulsa **Abrir ajustes de accesibilidad** → AutoClic → actívalo.
-   - En **Android 13 o superior**, si la opción sale en gris ("Ajuste restringido"):
-     ve a *Ajustes → Apps → AutoClic → ⋮ (arriba a la derecha) → Permitir ajustes restringidos*,
-     y vuelve a intentarlo.
-3. Vuelve a AutoClic, ajusta el intervalo y la acción, y pulsa **Guardar y mostrar panel flotante**.
-4. Arrastra el círculo rojo **1** al lugar que quieres tocar (y el azul **2** si elegiste "Deslizar").
-5. Pulsa **▶ Iniciar** en el panel. Para mover los círculos o cambiar algo, pulsa **■ Detener**.
-   La **✕** cierra el panel.
+**Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 
-## Grabar una secuencia
-1. En la app elige **"Secuencia grabada"** y pulsa **Guardar y mostrar panel flotante**.
-2. En el panel pulsa **● Grabar**. La pantalla se tiñe un poco de rojo.
-3. Haz los toques y deslizamientos que quieras. Cada uno se guarda y además se ejecuta
-   en la app de abajo, así puedes recorrer varias pantallas mientras grabas.
-   Se guarda también cuánto esperaste entre un gesto y otro.
-4. **↶ Quitar último** borra el último paso de la lista (no lo deshace en la app).
-5. Pulsa **✓ Guardar**. Después, **▶ Iniciar** repite la secuencia completa cada intervalo.
-   Si una secuencia dura más que el intervalo, el siguiente ciclo espera a que termine.
+## Primer uso
+1. Abre AutoClic → **Activar permiso** → AutoClic → actívalo.
+   Si sale en gris: Ajustes → Apps → AutoClic → ⋮ → **Permitir ajustes restringidos**.
+2. Crea un perfil **Anti-AFK**, elige tu juego y las acciones que quieras.
+3. Pulsa **Guardar e iniciar**. Se abre el juego con el panel y los círculos:
+   arrastra cada círculo sobre su control (Joystick, Cámara, Botón, Chat).
+4. Pulsa **▶ Iniciar**. El panel se vuelve una píldora con la cuenta regresiva,
+   **✋** (tomar control) y **■** (detener).
 
-## Consejos
-- Algunos teléfonos (Xiaomi, Huawei, Samsung…) cierran apps en segundo plano para ahorrar batería.
-  Si se detiene sola, en *Ajustes → Batería* pon AutoClic como **"Sin restricciones"**.
-- Si desactivas el servicio de accesibilidad, el panel desaparece y el temporizador se detiene.
-- Revisa las normas de los juegos o apps donde la uses: algunas prohíben la automatización.
+Consejo: en Xiaomi pon AutoClic en *Ajustes → Batería → Sin restricciones* y deja el
+teléfono cargando.
