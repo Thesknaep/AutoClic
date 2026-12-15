@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -49,6 +50,8 @@ class MainActivity : Activity() {
         private const val REQ_IMAGE = 42
         private const val REQ_EXPORT = 43
         private const val REQ_IMPORT = 44
+        /** Para saber si se puede abrir la ventana de instalación directamente. */
+        @Volatile var visible = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,10 +64,18 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = if (Ui.dark) 0
         else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         if (!Store.mark(this, "welcome")) screen = Page.WELCOME
+        Updater.schedule(this)
+        // Al abrir la app, revisa si pasaron más de 6 horas desde la última vez.
+        if (Store.updCheck(this) && System.currentTimeMillis() - Store.updChecked(this) > 6 * 3600_000L) {
+            Updater.check(this, manual = false) { _, _ -> runOnUiThread { if (screen == Page.HOME) render() } }
+        }
     }
+
+    override fun onPause() { visible = false; super.onPause() }
 
     override fun onResume() {
         super.onResume()
+        visible = true
         render()
         // Volviste de Ajustes: comprueba si quedó activado lo que fuiste a cambiar.
         val key = checkingKey ?: return
@@ -156,6 +167,7 @@ class MainActivity : Activity() {
 
             val steps = Phone.steps()
             val done = steps.count { Phone.isDone(context, it) }
+            Updater.pending(context)?.let { v -> addView(updateCard(v)) }
             if (ClickService.instance != null && (done < steps.size || Phone.missing(context).isNotEmpty())) addView(setupCard(done, steps.size))
 
             addView(LinearLayout(context).apply {
@@ -236,11 +248,12 @@ class MainActivity : Activity() {
         val themes = arrayOf("Como el sistema", "Claro", "Oscuro")
         AlertDialog.Builder(this).setTitle("Ajustes")
             .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}",
-                "📤  Exportar perfiles", "📥  Importar perfiles", "ℹ️  Acerca de AutoClic")) { _, i ->
+                "📤  Exportar perfiles", "📥  Importar perfiles", "🔄  Actualizaciones", "ℹ️  Acerca de AutoClic")) { _, i ->
                 when (i) {
+                    6 -> renderWelcome(aboutOnly = true)
+                    5 -> updatesDialog()
                     3 -> askExport()
                     4 -> askImport()
-                    5 -> renderWelcome(aboutOnly = true)
                     0 -> AlertDialog.Builder(this).setTitle("Tema")
                         .setSingleChoiceItems(themes, Store.theme(this)) { d, t -> Store.setTheme(this, t); d.dismiss(); recreate() }
                         .show()
@@ -248,6 +261,84 @@ class MainActivity : Activity() {
                     2 -> renderSetup()
                 }
             }.show()
+    }
+
+    // ---------------- Actualizaciones ----------------
+
+    private fun updateCard(v: String) = Ui.card(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        addView(Ui.iconBubble(context, "🔄", Ui.BG, 42).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(12) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(context, "Versión $v disponible", 16f, bold = true))
+            addView(Ui.text(context, "Tienes la ${Updater.current(context)}. Tus perfiles se mantienen.", 13f, Ui.TEXT2))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(Ui.pillButton(context, "Actualizar", Ui.ACCENT, small = true) { startUpdate() })
+    }
+
+    private fun startUpdate() {
+        if (Store.runningId(this).isNotEmpty() && ClickService.instance?.isRunning == true) {
+            Toast.makeText(this, "Detén el perfil que está funcionando antes de actualizar", Toast.LENGTH_LONG).show(); return
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this).setTitle("Permite instalar actualizaciones")
+                .setMessage("Android pide que permitas a AutoClic instalar apps. Solo lo usa para instalar sus propias versiones nuevas, firmadas con la misma llave.\n\nActiva \"Permitir de esta fuente\" y vuelve.")
+                .setPositiveButton("Abrir ajustes") { _, _ ->
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+                }.setNegativeButton("Cancelar", null).show()
+            return
+        }
+        Toast.makeText(this, "Descargando la actualización…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val r = Updater.fetch()
+            if (r == null) { runOnUiThread { Toast.makeText(this, "No pude revisar (¿hay internet?)", Toast.LENGTH_LONG).show() }; return@Thread }
+            Updater.install(this, r) { ok, msg ->
+                runOnUiThread {
+                    if (ok) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    else AlertDialog.Builder(this).setTitle("No se pudo actualizar").setMessage(msg)
+                        .setPositiveButton("Ver en GitHub") { _, _ -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Updater.PAGE))) } }
+                        .setNegativeButton("Cerrar", null).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun updatesDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        box.addView(Ui.text(this, "Tienes la versión ${Updater.current(this)}" +
+            (Updater.pending(this)?.let { " · hay una nueva: $it" } ?: ""), 15f, bold = true))
+        val last = Store.updChecked(this)
+        box.addView(Ui.text(this, if (last == 0L) "Nunca revisado" else "Última revisión: " +
+            java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(last)), 13f, Ui.TEXT2)
+            .apply { setPadding(0, dp(2), 0, dp(10)) })
+        box.addView(switchRow("Avisarme de versiones nuevas", "Revisa GitHub cada 12 horas", Store.updCheck(this)) {
+            Store.setUpdCheck(this, it); Updater.schedule(this)
+        })
+        box.addView(switchRow("Instalar solas", "Descarga e instala cuando no hay un perfil funcionando", Store.updAuto(this)) {
+            Store.setUpdAuto(this, it)
+        })
+        box.addView(Ui.text(this, "Solo se conecta a GitHub para ver si hay versión nueva y descargarla. Antes de instalar comprueba que venga firmada con la misma llave. Android puede pedirte que confirmes.",
+            12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
+        val d = AlertDialog.Builder(this).setTitle("Actualizaciones").setView(box)
+            .setPositiveButton("Buscar ahora", null)
+            .setNegativeButton("Cerrar", null).create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                Toast.makeText(this, "Revisando…", Toast.LENGTH_SHORT).show()
+                Updater.check(this, manual = true) { r, msg ->
+                    runOnUiThread {
+                        d.dismiss(); render()
+                        if (r != null && Updater.newer(r.version, Updater.current(this)))
+                            AlertDialog.Builder(this).setTitle("Versión ${r.version} disponible")
+                                .setMessage(r.notes.take(900))
+                                .setPositiveButton("Actualizar") { _, _ -> startUpdate() }
+                                .setNegativeButton("Después", null).show()
+                        else Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        d.show()
     }
 
     private fun setupCard(done: Int, total: Int) = Ui.card(this).apply {
@@ -1095,8 +1186,8 @@ class MainActivity : Activity() {
             })
             point("🧩", "Usa el permiso de accesibilidad",
                 "Lo necesita para tocar la pantalla donde tú elijas, saber si el juego sigue abierto, escribir tus comandos y reconocer la pantalla de desconexión.")
-            point("🔒", "Nada sale del teléfono",
-                "AutoClic no tiene permiso de internet. Tus perfiles, grabaciones, capturas e historial se quedan solo en este teléfono.")
+            point("🔒", "Tus datos no salen del teléfono",
+                "Tus perfiles, grabaciones, capturas e historial se quedan solo aquí. Internet solo se usa para buscar actualizaciones en GitHub, y puedes apagarlo en ⚙️ → Actualizaciones.")
             point("✋", "Tú tienes el control",
                 "Solo hace lo que configuras, y puedes pausarla o detenerla cuando quieras desde el panel o la notificación.")
             point("🤝", "Úsala con permiso",

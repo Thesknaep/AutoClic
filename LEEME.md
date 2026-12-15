@@ -1,4 +1,4 @@
-# AutoClic 2.4
+# AutoClic 2.5
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -37,6 +37,10 @@ Requiere **Android 8.0 o superior**.
 - **Cuida el teléfono**: pausa si la batería pasa de 45 °C y avisa si queda poca batería
   sin cargador o si la pantalla quedó bloqueada.
 - **🧪 Probar todo**: en el panel, hace cada acción una vez y te dice cuál funcionó.
+- **Actualizaciones** (nuevo en 2.5): revisa GitHub cada 12 horas y al abrir la app. Si hay
+  versión nueva, te avisa y con "Actualizar" la descarga, comprueba que esté firmada con la
+  misma llave y la instala (Android puede pedir que confirmes). En ⚙️ → Actualizaciones puedes
+  apagar los avisos o activar "Instalar solas" (solo cuando no hay un perfil funcionando).
 - **Horario** (nuevo en 2.4): cada perfil puede funcionar solo entre ciertas horas y días
   (por ejemplo 18:00 a 03:00, de lunes a viernes). Fuera de horario descansa con el brillo al
   mínimo y vuelve solo.
@@ -57,7 +61,7 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.4.apk`
+   `adb install -r AutoClic-v2.5.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 
@@ -82,6 +86,6 @@ Huella de la firma oficial (SHA-256):
    Deja el teléfono cargando y sin bloqueo de pantalla.
 
 ## Uso responsable
-AutoClic no tiene permiso de internet: nada sale del teléfono. Está pensada para tus propios
+Tus perfiles, grabaciones, capturas e historial nunca salen del teléfono. Desde la 2.5, AutoClic usa internet solo para buscar y descargar sus actualizaciones en GitHub (se puede apagar). Está pensada para tus propios
 servidores o donde el anti-AFK esté permitido, y no intenta esconderse de sistemas
 anti-trampas. Respeta las reglas de cada servidor.

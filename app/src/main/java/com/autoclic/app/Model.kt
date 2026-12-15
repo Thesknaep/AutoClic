@@ -334,6 +334,18 @@ object Store {
         return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { runCatching { Profile.fromJson(it) }.getOrNull() } }
     }
 
+    // Actualizaciones
+    fun updCheck(c: Context) = prefs(c).getBoolean("upd_check", true)
+    fun setUpdCheck(c: Context, v: Boolean) = prefs(c).edit().putBoolean("upd_check", v).apply()
+    fun updAuto(c: Context) = prefs(c).getBoolean("upd_auto", false)
+    fun setUpdAuto(c: Context, v: Boolean) = prefs(c).edit().putBoolean("upd_auto", v).apply()
+    fun updLatest(c: Context) = prefs(c).getString("upd_latest", "") ?: ""
+    fun setUpdLatest(c: Context, v: String) = prefs(c).edit().putString("upd_latest", v).apply()
+    fun updNotified(c: Context) = prefs(c).getString("upd_notified", "") ?: ""
+    fun setUpdNotified(c: Context, v: String) = prefs(c).edit().putString("upd_notified", v).apply()
+    fun updChecked(c: Context) = prefs(c).getLong("upd_checked", 0L)
+    fun setUpdChecked(c: Context, v: Long) = prefs(c).edit().putLong("upd_checked", v).apply()
+
     /** Perfil que estaba funcionando (para reanudarlo si el sistema cierra la app). */
     fun runningId(ctx: Context) = prefs(ctx).getString("running", "") ?: ""
     fun setRunning(ctx: Context, id: String) = prefs(ctx).edit().putString("running", id).apply()

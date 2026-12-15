@@ -63,7 +63,7 @@ object Journal {
 object Alerts {
     private const val CH = "autoclic_alerts"
 
-    fun notify(c: Context, title: String, text: String, id: Int = 2) {
+    fun notify(c: Context, title: String, text: String, id: Int = 2, tap: PendingIntent? = null) {
         runCatching {
             val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CH) == null) {
@@ -75,7 +75,7 @@ object Alerts {
             nm.notify(id, b.setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(title).setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
-                .setContentIntent(open).setAutoCancel(true).build())
+                .setContentIntent(tap ?: open).setAutoCancel(true).build())
         }
     }
 }
