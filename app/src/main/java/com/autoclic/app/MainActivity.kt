@@ -65,6 +65,7 @@ class MainActivity : Activity() {
         else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         if (!Store.mark(this, "welcome")) screen = Page.WELCOME
         Updater.schedule(this)
+        Lock.migrate(this)
         // Al abrir la app, revisa si pasaron más de 6 horas desde la última vez.
         if (Store.updCheck(this) && System.currentTimeMillis() - Store.updChecked(this) > 6 * 3600_000L) {
             Updater.check(this, manual = false) { _, _ -> runOnUiThread { if (screen == Page.HOME) render() } }
@@ -263,9 +264,8 @@ class MainActivity : Activity() {
         val themes = arrayOf("Como el sistema", "Claro", "Oscuro")
         AlertDialog.Builder(this).setTitle("Ajustes")
             .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}",
-                "📤  Exportar perfiles", "📥  Importar perfiles", "🔄  Actualizaciones", "ℹ️  Acerca de AutoClic", "🔒  Zona privada")) { _, i ->
+                "📤  Exportar perfiles", "📥  Importar perfiles", "🔄  Actualizaciones", "ℹ️  Acerca de AutoClic")) { _, i ->
                 when (i) {
-                    7 -> openPrivate()
                     6 -> renderWelcome(aboutOnly = true)
                     5 -> updatesDialog()
                     3 -> askExport()
@@ -283,92 +283,51 @@ class MainActivity : Activity() {
     // ZONA PRIVADA (usuario y contraseña)
     // =====================================================================
 
+    /** Entrada oculta (mantener presionada la firma THESKNAEP). Solo existe si esta versión trae la cuenta del autor. */
     private fun openPrivate() {
-        when {
-            Lock.unlocked -> renderPrivate()
-            !Lock.isSet(this) -> createLockDialog(first = true)
-            else -> loginDialog()
-        }
-    }
-
-    private fun credBox(withRepeat: Boolean): Triple<LinearLayout, Pair<EditText, EditText>, EditText?> {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
-        val user = EditText(this).apply { hint = "Usuario"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
-        val pass = EditText(this).apply { hint = "Contraseña"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
-        box.addView(user); box.addView(pass)
-        val rep = if (withRepeat) EditText(this).apply { hint = "Repite la contraseña"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }.also { box.addView(it) } else null
-        return Triple(box, user to pass, rep)
-    }
-
-    private fun createLockDialog(first: Boolean) {
-        val (box, up, rep) = credBox(withRepeat = true)
-        box.addView(Ui.text(this, (if (first) "Crea tu usuario y contraseña para la zona privada. " else "") +
-            "Se guardan solo en este teléfono, cifrados. Si la olvidas, la única salida es borrar la zona privada y sus perfiles.",
-            12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) }, 0)
-        val d = AlertDialog.Builder(this).setTitle(if (first) "🔒 Crear zona privada" else "🔑 Cambiar usuario y contraseña").setView(box)
-            .setPositiveButton("Guardar", null).setNegativeButton("Cancelar", null).create()
-        d.setOnShowListener {
-            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val u = up.first.text.toString().trim(); val pw = up.second.text.toString()
-                when {
-                    u.length < 3 -> up.first.error = "Mínimo 3 letras"
-                    pw.length < 6 -> up.second.error = "Mínimo 6 caracteres"
-                    pw != rep!!.text.toString() -> rep.error = "No coincide"
-                    else -> {
-                        d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
-                        Thread {
-                            Lock.create(this, u, pw)
-                            runOnUiThread {
-                                d.dismiss()
-                                Journal.add(this, if (first) "🔒 Zona privada creada" else "🔑 Contraseña de la zona privada cambiada")
-                                if (first && Store.private(this).isEmpty()) Store.save(this, withSamp(Profile.sampBored()))
-                                renderPrivate()
-                            }
-                        }.start()
-                    }
-                }
-            }
-        }
-        d.show()
+        if (!Lock.enabled) return
+        if (Lock.unlocked || Lock.tryRemembered(this)) renderPrivate() else loginDialog()
     }
 
     private fun loginDialog() {
         val wait = Lock.waitSec(this)
         if (wait > 0) { Toast.makeText(this, "Demasiados intentos. Espera ${fmtInterval(wait)}.", Toast.LENGTH_LONG).show(); return }
-        val (box, up, _) = credBox(withRepeat = false)
-        val d = AlertDialog.Builder(this).setTitle("🔒 Zona privada").setView(box)
-            .setPositiveButton("Entrar", null).setNegativeButton("Cancelar", null)
-            .setNeutralButton("La olvidé") { _, _ -> forgotDialog() }.create()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        val user = EditText(this).apply { hint = "Usuario"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
+        val pass = EditText(this).apply { hint = "Contraseña"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        box.addView(user); box.addView(pass)
+        val keep = android.widget.CheckBox(this).apply {
+            text = "Mantener la sesión en este teléfono"; isChecked = false
+            setPadding(0, dp(6), 0, 0)
+        }
+        box.addView(keep)
+        box.addView(Ui.text(this, "Si la marcas, este teléfono entra sin contraseña (mantén presionada la firma). Cualquiera con tu teléfono desbloqueado podría entrar.",
+            12f, Ui.TEXT2).apply { setPadding(0, dp(2), 0, 0) })
+        val d = AlertDialog.Builder(this).setTitle("🔒").setView(box)
+            .setPositiveButton("Entrar", null).setNegativeButton("Cancelar", null).create()
         d.setOnShowListener {
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val u = up.first.text.toString(); val pw = up.second.text.toString()
+                val u = user.text.toString(); val pw = pass.text.toString()
                 d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
                 Thread {
                     val ok = Lock.verify(this, u, pw)
                     runOnUiThread {
-                        if (ok) { d.dismiss(); renderPrivate() }
-                        else {
-                            up.second.setText("")
+                        if (ok) {
+                            if (keep.isChecked) Lock.remember(this) else Lock.forget(this)
+                            d.dismiss()
+                            if (Store.private(this).none { it.name == Profile.SAMP_BORED_NAME }) Store.save(this, withSamp(Profile.sampBored()))
+                            renderPrivate()
+                        } else {
+                            pass.setText("")
                             val w = Lock.waitSec(this)
                             if (w > 0) { d.dismiss(); Toast.makeText(this, "Demasiados intentos. Espera ${fmtInterval(w)}.", Toast.LENGTH_LONG).show() }
-                            else { up.second.error = "Usuario o contraseña incorrectos"; d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true }
+                            else { pass.error = "Datos incorrectos"; d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true }
                         }
                     }
                 }.start()
             }
         }
         d.show()
-    }
-
-    private fun forgotDialog() {
-        AlertDialog.Builder(this).setTitle("¿Borrar la zona privada?")
-            .setMessage("No hay forma de recuperar la contraseña. Se borrarán el usuario, la contraseña y todos los perfiles privados. Después podrás crear una nueva.")
-            .setPositiveButton("Borrar todo") { _, _ ->
-                val running = ClickService.instance?.profile
-                if (running?.priv == true) ClickService.instance?.closeAll()
-                Lock.reset(this); Journal.add(this, "🗑 Zona privada borrada")
-                Toast.makeText(this, "Zona privada borrada", Toast.LENGTH_SHORT).show(); goHome()
-            }.setNegativeButton("Cancelar", null).show()
     }
 
     /** Si SA-MP está instalado, lo deja elegido como juego del perfil. */
@@ -398,7 +357,7 @@ class MainActivity : Activity() {
                     addView(Ui.text(context, "‹", 30f, Ui.WHITE).apply { setPadding(0, 0, dp(12), 0); setOnClickListener { Lock.lock(); screen = Page.HOME; renderHome() } })
                     addView(Ui.text(context, "🔒 Zona privada", 24f, Ui.WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
                 })
-                addView(Ui.text(context, "Solo con tu usuario y contraseña. Se cierra sola si sales de la app más de 1 minuto.", 13.5f, Ui.WHITE_SOFT)
+                addView(Ui.text(context, "Solo para THESKNAEP. Se cierra sola si sales de la app más de 1 minuto.", 13.5f, Ui.WHITE_SOFT)
                     .apply { setPadding(0, dp(6), 0, 0) })
             })
             gap(14)
@@ -417,8 +376,15 @@ class MainActivity : Activity() {
                 Store.save(context, withSamp(Profile.sampBored())); renderPrivate()
             })
             gap(18)
-            addView(Ui.secondaryButton(context, "🔑  Cambiar usuario y contraseña") { createLockDialog(first = false) })
-            gap(8)
+            if (Lock.isRemembered(context)) {
+                addView(Ui.text(context, "✓ Este teléfono recuerda tu sesión", 13.5f, Ui.GREEN, bold = true).apply {
+                    gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(8))
+                })
+                addView(Ui.secondaryButton(context, "🔐  Olvidar este teléfono (pedir contraseña)") {
+                    Lock.forget(this@MainActivity); Toast.makeText(context, "Listo: la próxima vez pedirá contraseña", Toast.LENGTH_SHORT).show(); renderPrivate()
+                })
+                gap(8)
+            }
             addView(Ui.secondaryButton(context, "🚪  Cerrar sesión") { Lock.lock(); screen = Page.HOME; renderHome() })
             gap(8)
             addView(Ui.text(context, "Los perfiles privados no aparecen en el inicio ni se incluyen al exportar.", 12.5f, Ui.TEXT2).apply {
@@ -470,6 +436,8 @@ class MainActivity : Activity() {
         gap(16)
         addView(Ui.text(context, "THESKNAEP", 15f, Ui.ACCENT, bold = true).apply {
             gravity = Gravity.CENTER; letterSpacing = 0.25f
+            // Entrada oculta a la zona privada.
+            if (Lock.enabled) setOnLongClickListener { openPrivate(); true }
         })
         addView(Ui.text(context, "AutoClic ${Updater.current(context)} · creado por THESKNAEP", 12f, Ui.TEXT2).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(2), 0, dp(8))

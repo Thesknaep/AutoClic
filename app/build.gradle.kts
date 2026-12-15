@@ -15,18 +15,25 @@ val keyProps = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 val hasOwnKey = File(keyDir, "autoclic.jks").exists() && keyProps.getProperty("storePassword") != null
+// Cuenta del autor para la zona privada (solo la huella; se crea con tools/crear-cuenta-privada.py, no va a GitHub)
+val ownerProps = Properties().apply { val f = File(keyDir, "owner.properties"); if (f.exists()) f.inputStream().use { load(it) } }
 
 android {
     namespace = "com.autoclic.app"
     compileSdk = 35
     buildToolsVersion = "35.0.1"
 
+    buildFeatures { buildConfig = true }
+
     defaultConfig {
+        buildConfigField("String", "OWNER_SALT", "\"" + ownerProps.getProperty("salt", "") + "\"")
+        buildConfigField("String", "OWNER_HASH", "\"" + ownerProps.getProperty("hash", "") + "\"")
+        buildConfigField("int", "OWNER_ITER", ownerProps.getProperty("iter", "0"))
         applicationId = "com.autoclic.app"
         minSdk = 26          // mantener el dedo (continueStroke) requiere Android 8.0+
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.8"
+        versionCode = 12
+        versionName = "2.9"
     }
 
     signingConfigs {

@@ -1,4 +1,4 @@
-# AutoClic 2.8
+# AutoClic 2.9
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -39,10 +39,9 @@ Requiere **Android 8.0 o superior**.
 - **🧪 Probar todo**: en el panel, hace cada acción una vez y te dice cuál funcionó.
 - **Actualizar desde el inicio** (nuevo en 2.8): al final de la pantalla de inicio hay un botón
   para buscar o instalar la última versión y el interruptor "Mantener siempre actualizada".
-- **🔒 Zona privada** (nuevo en 2.7, ⚙️): perfiles que solo se ven con usuario y contraseña.
-  Los creas tú en tu teléfono; se guardan cifrados (PBKDF2) y nunca están en el código ni en
-  GitHub. Se cierra sola al salir de la app más de 1 minuto. Si la olvidas, solo se puede
-  borrar la zona privada con sus perfiles.
+- **🔒 Zona privada** (2.7; desde la 2.9 es solo del autor): no se pueden crear cuentas. Solo
+  entra el autor; su cuenta se agrega al compilar y en el repositorio no hay usuario, contraseña
+  ni huella. Quien compile este código sin esa cuenta no tendrá zona privada.
 - **Rutina: caminar en círculos y esperas al azar** (nuevo en 2.7): un paso puede girar el
   joystick en círculos, y cada espera puede ser "entre X e Y" para que no sea predecible.
 - **📋 Rutina** (nuevo en 2.6): una lista de pasos en orden, cada uno con su espera. Ej.:
@@ -74,7 +73,7 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.8.apk`
+   `adb install -r AutoClic-v2.9.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 
