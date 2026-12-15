@@ -10,10 +10,10 @@ android {
 
     defaultConfig {
         applicationId = "com.autoclic.app"
-        minSdk = 24          // dispatchGesture() requiere Android 7.0+
+        minSdk = 26          // mantener el dedo (continueStroke) requiere Android 8.0+
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
 
     buildTypes {

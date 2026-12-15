@@ -1,180 +1,638 @@
 package com.autoclic.app
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.PointF
-import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Button
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
-import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.random.Random
 
 /**
- * Servicio de accesibilidad: muestra el panel flotante y los objetivos,
- * graba secuencias y ejecuta los gestos con dispatchGesture().
+ * Corazón de la app: muestra el panel y los círculos, decide cuándo actuar,
+ * vigila que el juego siga abierto y ejecuta los gestos.
  */
 class ClickService : AccessibilityService() {
 
     companion object {
-        /** Instancia activa (null si el servicio no está habilitado en Ajustes). */
         var instance: ClickService? = null
             private set
     }
 
+    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, REOPENING, RECORDING }
+
+    private sealed class Item {
+        class Gest(val groups: List<Group>) : Item()
+        class Cmd(val text: String) : Item()
+        class Wait(val ms: Long) : Item()
+    }
+
     private lateinit var wm: WindowManager
     private val handler = Handler(Looper.getMainLooper())
-    private var cfg = Config()
+    private lateinit var player: GesturePlayer
+    private var imePkgs = setOf<String>()
+    private var eventPkg = ""
 
-    private var panel: View? = null
-    private var panelParams: WindowManager.LayoutParams? = null
-    private var statusText: TextView? = null
-    private var playButton: Button? = null
-
-    private var target1: TargetView? = null
-    private var target1Params: WindowManager.LayoutParams? = null
-    private var target2: TargetView? = null
-    private var target2Params: WindowManager.LayoutParams? = null
-
-    private var running = false
-    private var count = 0
+    var profile: Profile? = null
+        private set
+    private var state = State.SETUP
     private var nextAt = 0L
+    private var count = 0
+    private var outsideSince = 0L
+    private var controlUntil = 0L
+    private var cycleGen = 0
+    private var issueText = ""
+    private var issueUntil = 0L
 
-    // Secuencia grabada
-    private var steps: List<Step> = emptyList()
-    private var playing = false
-    private var playGen = 0
+    private var panel: LinearLayout? = null
+    private var panelParams: WindowManager.LayoutParams? = null
+    private var statusView: TextView? = null
+    private val markers = LinkedHashMap<String, Pair<MarkerView, WindowManager.LayoutParams>>()
+    private val centers = HashMap<String, PointF>()
 
-    // Grabación
     private var recorder: RecorderView? = null
     private var recorderParams: WindowManager.LayoutParams? = null
-    private var recToolbar: View? = null
-    private var recCountText: TextView? = null
+    private var recBar: View? = null
+    private var recCount: TextView? = null
 
-    // ---------- Ciclo de vida ----------
+    // ---------------- Ciclo de vida ----------------
 
     override fun onServiceConnected() {
         instance = this
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        player = GesturePlayer(this, handler)
+        imePkgs = runCatching {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .enabledInputMethodList.map { it.packageName }.toSet()
+        }.getOrDefault(emptySet())
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+        if (e?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = e.packageName?.toString() ?: return
+        if (pkg == packageName || pkg == "com.android.systemui" || pkg in imePkgs) return
+        eventPkg = pkg
+    }
+
     override fun onInterrupt() {}
 
-    override fun onUnbind(intent: Intent?): Boolean {
-        stop(); hideOverlay(); instance = null
-        return super.onUnbind(intent)
-    }
+    override fun onUnbind(intent: Intent?): Boolean { closeAll(); instance = null; return super.onUnbind(intent) }
+    override fun onDestroy() { closeAll(); instance = null; super.onDestroy() }
 
-    override fun onDestroy() {
-        stop(); hideOverlay(); instance = null
-        super.onDestroy()
-    }
+    val isRunning get() = state != State.SETUP && state != State.RECORDING
 
-    // ---------- Overlay ----------
+    // ---------------- Abrir / cerrar un perfil ----------------
 
-    fun showOverlay() {
-        hideOverlay()
-        cfg = Config.load(this)
-        steps = Recording.load(this)
-        val dm = resources.displayMetrics
-        val size = dp(56)
-
-        if (cfg.action != Action.SEQUENCE) {
-            val x1 = if (cfg.x1 >= 0) cfg.x1 else dm.widthPixels / 2 - size / 2
-            val y1 = if (cfg.y1 >= 0) cfg.y1 else dm.heightPixels / 2 - size / 2
-            target1 = TargetView(this, "1", Color.rgb(229, 57, 53)).also { v ->
-                target1Params = overlayParams(size, size, x1, y1).also { p ->
-                    makeDraggable(v, p) { savePositions() }
-                    wm.addView(v, p)
-                }
-            }
-
-            if (cfg.action == Action.SWIPE) {
-                val x2 = if (cfg.x2 >= 0) cfg.x2 else x1
-                val y2 = if (cfg.y2 >= 0) cfg.y2 else (y1 - dm.heightPixels / 4).coerceAtLeast(0)
-                target2 = TargetView(this, "2", Color.rgb(30, 136, 229)).also { v ->
-                    target2Params = overlayParams(size, size, x2, y2).also { p ->
-                        makeDraggable(v, p) { savePositions() }
-                        wm.addView(v, p)
-                    }
-                }
-            }
-        }
-
+    /** Llamado desde la pantalla principal: abre el panel para este perfil. */
+    fun openProfile(p: Profile) {
+        closeAll()
+        profile = p
+        state = State.SETUP
+        showMarkers()
         buildPanel()
+        if (p.gamePkg.isNotEmpty()) launchGame(p)
+    }
+
+    fun closeAll() {
+        stopRun()
+        closeRecorder(null)
+        markers.values.forEach { (v, _) -> runCatching { wm.removeView(v) } }
+        markers.clear()
+        panel?.let { runCatching { wm.removeView(it) } }
+        panel = null; panelParams = null; statusView = null
+        profile = null
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun launchGame(p: Profile): Boolean {
+        val i = packageManager.getLaunchIntentForPackage(p.gamePkg) ?: return false
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching { startActivity(i); true }.getOrDefault(false)
+    }
+
+    // ---------------- Iniciar / detener ----------------
+
+    private fun start() {
+        val p = profile ?: return
+        if (p.mode == Mode.RECORDED && p.recording.isEmpty()) {
+            toast("Primero graba tus toques con ⏺ Grabar"); return
+        }
+        // Guarda el centro de cada círculo antes de esconderlos.
+        centers.clear()
+        markers.forEach { (name, pair) -> centers[name] = pair.first.centerOnScreen() }
+        setMarkersVisible(false)
+        count = 0; outsideSince = 0
+        state = State.WAITING
+        nextAt = now() + if (p.firstNow) 1500L else nextDelay(p)
+        buildPanel()
+        applyScreenFlags()
+        handler.removeCallbacks(tick); handler.post(tick)
+    }
+
+    private fun stopRun() {
+        cancelCycle()
+        handler.removeCallbacks(tick)
+        if (state != State.RECORDING) state = State.SETUP
+        applyScreenFlags()
+    }
+
+    /** Detener desde el panel: vuelve a la configuración con los círculos visibles. */
+    private fun stopToSetup() {
+        stopRun()
+        setMarkersVisible(true)
+        buildPanel()
+    }
+
+    private fun cancelCycle() {
+        cycleGen++
+        if (::player.isInitialized) player.cancel()
+    }
+
+    private fun toggleControl() {
+        val p = profile ?: return
+        if (state == State.CONTROL) {
+            state = State.WAITING; nextAt = now() + 2000
+        } else {
+            cancelCycle()
+            state = State.CONTROL
+            controlUntil = now() + p.takeControlMin * 60_000L
+            toast("Tienes el control por ${p.takeControlMin} min")
+        }
         updateStatus()
     }
 
-    fun hideOverlay() {
-        closeRecorder(save = false)
-        listOf(panel, target1, target2).forEach { v ->
-            if (v != null) runCatching { wm.removeView(v) }
-        }
-        panel = null; target1 = null; target2 = null
-        statusText = null; playButton = null
+    private fun now() = SystemClock.elapsedRealtime()
+
+    private fun nextDelay(p: Profile): Long {
+        val base = p.intervalSec.coerceAtLeast(1) * 1000.0
+        val j = p.jitterPct.coerceIn(0, 90) / 100.0
+        val f = if (j > 0) 1 + Random.nextDouble(-j, j) else 1.0
+        return (base * f).toLong().coerceAtLeast(1000L)
     }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val p = profile ?: return
+            if (!isRunning) return
+            val t = now()
+            val screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+
+            // Vigilar que el juego esté en pantalla.
+            if (p.gamePkg.isNotEmpty() && state != State.REOPENING && state != State.CONTROL && screenOn) {
+                val inGame = foregroundPkg() == p.gamePkg
+                if (!inGame) {
+                    if (outsideSince == 0L) outsideSince = t
+                    if (state != State.OUTSIDE && t - outsideSince > 3000) { cancelCycle(); state = State.OUTSIDE }
+                    if (state == State.OUTSIDE && p.reopen && t - outsideSince > p.reopenAfterMin * 60_000L) reopenGame(p)
+                } else {
+                    outsideSince = 0
+                    if (state == State.OUTSIDE) { state = State.WAITING; nextAt = max(nextAt, t + 3000) }
+                }
+            }
+
+            when (state) {
+                State.CONTROL -> if (t >= controlUntil) { state = State.WAITING; nextAt = t + 2000 }
+                State.WAITING -> if (t >= nextAt && screenOn) runCycle(p)
+                else -> {}
+            }
+            updateStatus()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun runCycle(p: Profile) {
+        state = State.ACTING
+        val g = ++cycleGen
+        runItems(buildCycle(p), 0, g) {
+            if (g != cycleGen) return@runItems
+            count++
+            if (p.maxRepeats in 1..count) { stopToSetup(); toast("Listo: $count repeticiones"); return@runItems }
+            state = State.WAITING
+            nextAt = now() + nextDelay(p)
+            updateStatus()
+        }
+    }
+
+    private fun runItems(items: List<Item>, i: Int, g: Int, done: () -> Unit) {
+        if (g != cycleGen) return
+        if (i >= items.size) { done(); return }
+        val next = { runItems(items, i + 1, g, done) }
+        when (val it = items[i]) {
+            is Item.Gest -> player.play(it.groups) { next() }
+            is Item.Wait -> handler.postDelayed({ next() }, it.ms)
+            is Item.Cmd -> typeCommand(it.text, g, next)
+        }
+    }
+
+    // ---------------- Qué hacer en cada ciclo ----------------
+
+    private fun m(name: String): PointF? = centers[name]
+
+    private fun buildCycle(p: Profile): List<Item> {
+        val off = randomOffset(p)
+        fun one(vararg t: Track) = listOf(Item.Gest(listOf(Group(0, t.toList()).shifted(off.x, off.y))))
+        val p1 = m("p1")
+        return when (p.mode) {
+            Mode.TAP -> if (p1 == null) emptyList() else one(G.tap(p1))
+            Mode.DOUBLE_TAP -> if (p1 == null) emptyList() else one(G.tap(p1, 0), G.tap(p1, 130))
+            Mode.LONG_PRESS -> if (p1 == null) emptyList() else one(G.tap(p1, 0, p.longPressMs.toLong()))
+            Mode.SWIPE -> {
+                if (p1 == null) emptyList() else {
+                    val end = if (p.swipeDir == Dir.CUSTOM) m("p2") ?: p1 else dirEnd(p1, p.swipeDir)
+                    one(G.swipe(p1, end, p.swipeMs.toLong()))
+                }
+            }
+            Mode.RECORDED -> listOf(Item.Gest(p.recording.map { it.shifted(off.x, off.y) }))
+            Mode.GUARD -> buildGuard(p)
+        }
+    }
+
+    private fun buildGuard(p: Profile): List<Item> {
+        val r = dp(p.joySizeDp).toFloat()
+        val joy = m("joy"); val cam = m("cam"); val btn = m("btn")
+        val acts = mutableListOf<() -> List<Item>>()
+
+        if (p.gSteps && joy != null) acts += {
+            val d = Dir.entries.filter { it != Dir.CUSTOM }.random()
+            val ms = (p.gStepMs * Random.nextDouble(0.7, 1.3)).toLong()
+            val go = PointF(joy.x + d.dx * r, joy.y + d.dy * r)
+            val back = PointF(joy.x - d.dx * r, joy.y - d.dy * r)
+            listOf(Item.Gest(listOf(
+                G.group(0, G.hold(joy, go, ms)),
+                G.group(Random.nextLong(300, 900), G.hold(joy, back, ms)),
+            )))
+        }
+        if (p.gCamera && cam != null) acts += {
+            val w = screenSize().x
+            val dx = (if (Random.nextBoolean()) 1 else -1) * w * Random.nextDouble(0.06, 0.16).toFloat()
+            val dy = Random.nextDouble(-0.02, 0.02).toFloat() * w
+            val a = cam; val b = PointF(cam.x + dx, cam.y + dy)
+            val groups = mutableListOf(G.group(0, G.swipe(a, b, Random.nextLong(350, 700))))
+            if (Random.nextBoolean()) groups += G.group(Random.nextLong(800, 2500), G.swipe(b, a, Random.nextLong(350, 700)))
+            listOf(Item.Gest(groups))
+        }
+        if (p.gButton && btn != null) acts += {
+            listOf(Item.Gest(listOf(
+                G.group(0, G.tap(btn)),
+                G.group(Random.nextLong(1500, 5000), G.tap(btn)),
+            )))
+        }
+
+        val items = mutableListOf<Item>()
+        val n = if (acts.size <= 1) acts.size else Random.nextInt(1, min(2, acts.size) + 1)
+        acts.shuffled().take(n).forEach { a -> items += a(); items += Item.Wait(Random.nextLong(600, 1800)) }
+
+        val cmds = p.commandList
+        if (p.gCommands && cmds.isNotEmpty() && m("chat") != null && (items.isEmpty() || Random.nextFloat() < 0.35f)) {
+            items += Item.Cmd(cmds.random()); items += Item.Wait(1000)
+        }
+        if (p.gAnchor && joy != null && p.anchorDir != Dir.CUSTOM) {
+            val to = PointF(joy.x + p.anchorDir.dx * r, joy.y + p.anchorDir.dy * r)
+            items += Item.Gest(listOf(G.group(300, G.hold(joy, to, p.anchorMs.toLong()))))
+        }
+        return items
+    }
+
+    private fun randomOffset(p: Profile): PointF {
+        val o = p.offsetPx
+        if (o <= 0 || p.mode == Mode.GUARD) return PointF(0f, 0f)
+        return PointF(Random.nextInt(-o, o + 1).toFloat(), Random.nextInt(-o, o + 1).toFloat())
+    }
+
+    private fun dirEnd(a: PointF, d: Dir): PointF {
+        val s = screenSize()
+        val end = PointF(a.x + d.dx * s.x * 0.4f, a.y + d.dy * s.y * 0.35f)
+        return PointF(end.x.coerceIn(5f, s.x - 5f), end.y.coerceIn(5f, s.y - 5f))
+    }
+
+    // ---------------- Escribir comandos ----------------
+
+    private fun typeCommand(text: String, g: Int, done: () -> Unit) {
+        val p = profile ?: return done()
+        val chat = m("chat") ?: return done()
+        player.play(listOf(G.group(0, G.tap(chat)))) {
+            handler.postDelayed(inner@{
+                if (g != cycleGen) return@inner
+                val node = findInput()
+                if (node == null) {
+                    issue("No encontré el cuadro del chat. Revisa el círculo 'Chat'.")
+                    done(); return@inner
+                }
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }
+                if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    issue("El chat de este juego no deja escribir automáticamente")
+                }
+                handler.postDelayed(send@{
+                    if (g != cycleGen) return@send
+                    val sendBtn = m("send")
+                    if (p.needSend && sendBtn != null) {
+                        player.play(listOf(G.group(0, G.tap(sendBtn)))) { handler.postDelayed(done, 500) }
+                    } else {
+                        val sent = Build.VERSION.SDK_INT >= 30 &&
+                            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        if (!sent) issue("No se envió solo: activa 'Tocar botón Enviar'")
+                        handler.postDelayed(done, 500)
+                    }
+                }, 400)
+            }, 900)
+        }
+    }
+
+    private fun findInput(): AccessibilityNodeInfo? {
+        findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable) return it }
+        val roots = runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList()) +
+            listOfNotNull(rootInActiveWindow)
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>(); queue.add(root)
+            var seen = 0
+            while (queue.isNotEmpty() && seen < 400) {
+                val n = queue.removeFirst(); seen++
+                if (n.isEditable && n.isVisibleToUser) return n
+                for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return null
+    }
+
+    // ---------------- Vigilar y reabrir el juego ----------------
+
+    private fun foregroundPkg(): String {
+        val apps = runCatching { windows }.getOrNull()
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } ?: emptyList()
+        val w = apps.firstOrNull { it.isFocused } ?: apps.firstOrNull { it.isActive } ?: apps.maxByOrNull { it.layer }
+        return w?.root?.packageName?.toString() ?: eventPkg
+    }
+
+    private fun reopenGame(p: Profile) {
+        cancelCycle()
+        state = State.REOPENING
+        if (!launchGame(p)) {
+            issue("No pude abrir el juego"); state = State.OUTSIDE; outsideSince = now(); return
+        }
+        handler.postDelayed({
+            if (state != State.REOPENING) return@postDelayed
+            if (foregroundPkg() != p.gamePkg) { state = State.OUTSIDE; outsideSince = now(); return@postDelayed }
+            outsideSince = 0
+            if (p.reconnect.isNotEmpty()) {
+                state = State.ACTING
+                val g = ++cycleGen
+                player.play(p.reconnect) { if (g == cycleGen) { state = State.WAITING; nextAt = now() + 5000 } }
+            } else {
+                state = State.WAITING; nextAt = now() + 5000
+            }
+        }, p.reconnectWaitSec * 1000L)
+    }
+
+    // ---------------- Panel flotante ----------------
 
     private fun buildPanel() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
+        val p = profile ?: return
+        val layout = panel ?: LinearLayout(this).also { l ->
+            val params = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(60))
+            panel = l; panelParams = params
+            wm.addView(l, params)
         }
-        val handle = TextView(this).apply {
-            text = "⠿ AutoClic · ${cfg.action.label}"
-            setTextColor(Color.LTGRAY); textSize = 12f
-            setPadding(0, dp(2), 0, dp(4))
-        }
-        statusText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 14f }
-        playButton = Button(this).apply {
-            setOnClickListener { if (running) stop() else start() }
-        }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(playButton)
-            if (cfg.action == Action.SEQUENCE) {
-                addView(Button(this@ClickService).apply {
-                    text = "● Grabar"
-                    setOnClickListener { stop(); openRecorder() }
-                })
+        layout.removeAllViews()
+        layout.background = Ui.rounded(Ui.PANEL_BG, dp(22).toFloat())
+        val params = panelParams!!
+
+        if (isRunning) {
+            // Píldora pequeña mientras funciona.
+            layout.orientation = LinearLayout.HORIZONTAL
+            layout.gravity = Gravity.CENTER_VERTICAL
+            layout.setPadding(dp(12), dp(4), dp(4), dp(4))
+            val status = TextView(this).apply {
+                setTextColor(Ui.WHITE); textSize = 13f; setPadding(0, 0, dp(8), 0)
             }
-            addView(Button(this@ClickService).apply {
-                text = "✕"
-                setOnClickListener { stop(); hideOverlay() }
-            })
+            statusView = status
+            layout.addView(status)
+            layout.addView(Ui.pillButton(this, "✋", Ui.PANEL_BTN) { toggleControl() })
+            layout.addView(Ui.pillButton(this, "■", Ui.RED) { stopToSetup() })
+            makeDraggable(status, params, layout)
+        } else {
+            layout.orientation = LinearLayout.VERTICAL
+            layout.gravity = Gravity.NO_GRAVITY
+            layout.setPadding(dp(14), dp(10), dp(14), dp(12))
+            val title = TextView(this).apply {
+                text = "⠿  ${p.mode.emoji} ${p.name}"; setTextColor(Ui.WHITE); textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+            val hint = TextView(this).apply {
+                setTextColor(Ui.PANEL_HINT); textSize = 12.5f; setPadding(0, dp(4), 0, dp(8))
+                maxWidth = dp(260)
+                text = when {
+                    p.mode == Mode.RECORDED && p.recording.isEmpty() ->
+                        "Pulsa ⏺ Grabar y haz tus toques en el juego."
+                    markers.isEmpty() -> "Todo listo. Pulsa Iniciar."
+                    else -> "Arrastra cada círculo a su lugar en el juego y pulsa Iniciar."
+                }
+            }
+            statusView = null
+            layout.addView(title); layout.addView(hint)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(Ui.pillButton(this, "▶  Iniciar", Ui.GREEN) { start() })
+            if (p.mode == Mode.RECORDED) {
+                val label = if (p.recording.isEmpty()) "⏺  Grabar" else "⏺  Regrabar"
+                row.addView(Ui.pillButton(this, label, Ui.PANEL_BTN) { openRecorder(false) })
+            }
+            layout.addView(row)
+            val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+            if (p.gamePkg.isNotEmpty() && p.reopen) {
+                val label = if (p.reconnect.isEmpty()) "🔁 Grabar reconexión" else "🔁 Reconexión (${p.reconnect.size})"
+                row2.addView(Ui.pillButton(this, label, Ui.PANEL_BTN, small = true) { openRecorder(true) })
+            }
+            row2.addView(Ui.pillButton(this, "✕ Cerrar", Ui.PANEL_BTN, small = true) { closeAll() })
+            layout.addView(row2)
+            makeDraggable(title, params, layout)
         }
-        layout.addView(handle); layout.addView(statusText); layout.addView(row)
-
-        val p = overlayParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            dp(12), dp(80)
-        )
-        makeDraggable(handle, p, moveView = layout) {}
-        panel = layout; panelParams = p
-        wm.addView(layout, p)
+        runCatching { wm.updateViewLayout(layout, params) }
+        updateStatus()
     }
 
-    private fun roundedBg() = GradientDrawable().apply {
-        setColor(Color.argb(225, 33, 33, 33)); cornerRadius = dp(14).toFloat()
+    private fun updateStatus() {
+        val v = statusView ?: return
+        val p = profile ?: return
+        val t = now()
+        val text = when (state) {
+            State.WAITING -> "●  ${clock(nextAt - t)}  ·  $count" + if (p.maxRepeats > 0) "/${p.maxRepeats}" else ""
+            State.ACTING -> "●  Actuando…  ·  $count"
+            State.OUTSIDE -> {
+                val left = p.reopenAfterMin * 60_000L - (t - outsideSince)
+                if (p.reopen) "⏸  Fuera del juego · reabre en ${clock(left)}" else "⏸  Fuera del juego"
+            }
+            State.CONTROL -> "✋  Tu control · ${clock(controlUntil - t)}"
+            State.REOPENING -> "🔁  Abriendo el juego…"
+            else -> ""
+        }
+        v.text = if (t < issueUntil) "⚠ $issueText" else text
     }
+
+    private fun clock(ms: Long): String {
+        val s = (ms.coerceAtLeast(0) + 999) / 1000
+        val h = s / 3600; val mi = (s % 3600) / 60; val se = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, mi, se) else "%02d:%02d".format(mi, se)
+    }
+
+    private fun issue(msg: String) {
+        issueText = msg; issueUntil = now() + 8000
+        toast(msg); updateStatus()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    /** Pantalla encendida y brillo mínimo mientras funciona. */
+    private fun applyScreenFlags() {
+        val v = panel ?: return; val lp = panelParams ?: return
+        val p = profile
+        val on = isRunning && p != null
+        lp.flags = if (on && p!!.keepScreenOn) lp.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        else lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        lp.screenBrightness = if (on && p!!.dimScreen) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
+    // ---------------- Círculos ----------------
+
+    private fun showMarkers() {
+        val p = profile ?: return
+        val s = screenSize()
+        for (name in p.neededMarkers()) {
+            val info = MarkerView.info(name)
+            val ring = if (name == "joy") dp(p.joySizeDp) else 0
+            val v = MarkerView(this, info.first, info.second, ring)
+            val (w, h) = v.windowSize()
+            val saved = p.markers[name]
+            val def = MarkerView.defaultFraction(name)
+            val x = saved?.get(0) ?: (s.x * def.first - w / 2f).toInt()
+            val y = saved?.get(1) ?: (s.y * def.second - h / 2f).toInt()
+            val lp = overlayParams(w, h, x, y)
+            makeDraggable(v, lp, v) { saveMarker(name, lp) }
+            wm.addView(v, lp)
+            markers[name] = v to lp
+        }
+    }
+
+    private fun saveMarker(name: String, lp: WindowManager.LayoutParams) {
+        val p = profile ?: return
+        p.markers[name] = intArrayOf(lp.x, lp.y)
+        Store.save(this, p)
+    }
+
+    private fun setMarkersVisible(visible: Boolean) {
+        markers.values.forEach { (v, lp) ->
+            v.visibility = if (visible) View.VISIBLE else View.GONE
+            setTouchable(v, lp, visible)
+        }
+    }
+
+    // ---------------- Grabación ----------------
+
+    private fun openRecorder(forReconnect: Boolean) {
+        val p = profile ?: return
+        stopRun()
+        state = State.RECORDING
+        setMarkersVisible(false)
+        panel?.let { it.visibility = View.GONE; setTouchable(it, panelParams, false) }
+
+        val rec = RecorderView(this)
+        val rp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        rec.onGroup = { grp -> passThrough(rec, grp) }
+        wm.addView(rec, rp)
+        recorder = rec; recorderParams = rp
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.rounded(Ui.PANEL_BG, dp(22).toFloat())
+            setPadding(dp(14), dp(10), dp(14), dp(12))
+        }
+        val title = TextView(this).apply {
+            text = if (forReconnect) "⠿  ⏺ Grabando reconexión" else "⠿  ⏺ Grabando"
+            setTextColor(Ui.REC_RED); textSize = 14f
+        }
+        recCount = TextView(this).apply {
+            setTextColor(Ui.PANEL_HINT); textSize = 12.5f; setPadding(0, dp(4), 0, dp(8)); maxWidth = dp(260)
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Ui.pillButton(this, "✓ Guardar", Ui.GREEN) {
+            val groups = rec.groups.toList()
+            if (groups.isEmpty()) toast("No grabaste nada") else {
+                if (forReconnect) p.reconnect = groups else p.recording = groups
+                Store.save(this, p)
+                toast("Guardado: ${groups.size} pasos")
+            }
+            closeRecorder(true)
+        })
+        row.addView(Ui.pillButton(this, "↶", Ui.PANEL_BTN) { rec.undo(); updateRecCount() })
+        row.addView(Ui.pillButton(this, "✕", Ui.PANEL_BTN) { closeRecorder(true) })
+        bar.addView(title); bar.addView(recCount); bar.addView(row)
+        val bp = overlayParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, dp(12), dp(24))
+        makeDraggable(title, bp, bar)
+        wm.addView(bar, bp)
+        recBar = bar
+        updateRecCount()
+    }
+
+    private fun updateRecCount() {
+        val n = recorder?.groups?.size ?: 0
+        recCount?.text = if (n == 0) "Haz tus toques y deslizamientos. Puedes usar varios dedos. " +
+            "Cada gesto se repite en el juego al soltar el dedo."
+        else "$n pasos grabados · ↶ quita el último"
+    }
+
+    /** Envía al juego el gesto que acabas de hacer (la capa deja pasar los toques mientras tanto). */
+    private fun passThrough(rec: RecorderView, grp: Group) {
+        updateRecCount()
+        setTouchable(rec, recorderParams, false)
+        player.play(listOf(Group(0, grp.tracks))) {
+            if (recorder === rec) {
+                setTouchable(rec, recorderParams, true)
+                rec.readyAt = SystemClock.uptimeMillis()
+            }
+        }
+    }
+
+    /** [backToSetup] = true vuelve a mostrar el panel y los círculos. */
+    private fun closeRecorder(backToSetup: Boolean?) {
+        if (::player.isInitialized) player.cancel()
+        listOf(recorder, recBar).forEach { v -> if (v != null) runCatching { wm.removeView(v) } }
+        recorder = null; recorderParams = null; recBar = null; recCount = null
+        if (state == State.RECORDING) state = State.SETUP
+        if (backToSetup == true) {
+            panel?.let { it.visibility = View.VISIBLE; setTouchable(it, panelParams, true) }
+            setMarkersVisible(true)
+            buildPanel()
+        }
+    }
+
+    // ---------------- Utilidades de ventanas ----------------
 
     private fun overlayParams(w: Int, h: Int, x: Int, y: Int) = WindowManager.LayoutParams(
         w, h,
@@ -182,25 +640,26 @@ class ClickService : AccessibilityService() {
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-        PixelFormat.TRANSLUCENT
+        PixelFormat.TRANSLUCENT,
     ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x; this.y = y }
 
-    /** Permite arrastrar [touchView]; mueve la ventana [moveView] (por defecto la misma vista). */
-    private fun makeDraggable(
-        touchView: View, params: WindowManager.LayoutParams,
-        moveView: View = touchView, onDone: () -> Unit
-    ) {
-        var startX = 0; var startY = 0; var downX = 0f; var downY = 0f
-        touchView.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = params.x; startY = params.y; downX = e.rawX; downY = e.rawY
-                }
+    private fun setTouchable(v: View, lp: WindowManager.LayoutParams?, touchable: Boolean) {
+        lp ?: return
+        lp.flags = if (touchable) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
+    private fun makeDraggable(handleView: View, lp: WindowManager.LayoutParams, moveView: View, onDone: () -> Unit = {}) {
+        var sx = 0; var sy = 0; var dx0 = 0f; var dy0 = 0f
+        handleView.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; dx0 = e.rawX; dy0 = e.rawY }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - downX).toInt(); val dy = (e.rawY - downY).toInt()
+                    val dx = (e.rawX - dx0).toInt(); val dy = (e.rawY - dy0).toInt()
                     if (abs(dx) > 2 || abs(dy) > 2) {
-                        params.x = startX + dx; params.y = startY + dy
-                        runCatching { wm.updateViewLayout(moveView, params) }
+                        lp.x = sx + dx; lp.y = sy + dy
+                        runCatching { wm.updateViewLayout(moveView, lp) }
                     }
                 }
                 MotionEvent.ACTION_UP -> onDone()
@@ -209,407 +668,14 @@ class ClickService : AccessibilityService() {
         }
     }
 
-    private fun savePositions() {
-        Config.savePositions(
-            this,
-            target1Params?.x ?: -1, target1Params?.y ?: -1,
-            target2Params?.x ?: cfg.x2, target2Params?.y ?: cfg.y2
-        )
-    }
-
-    private fun setTouchable(v: View?, p: WindowManager.LayoutParams?, touchable: Boolean) {
-        if (v == null || p == null) return
-        p.flags = if (touchable)
-            p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        else
-            p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        runCatching { wm.updateViewLayout(v, p) }
-    }
-
-    /** Mientras corre, los objetivos dejan pasar los toques (si no, se tocarían a sí mismos). */
-    private fun setTargetsTouchable(touchable: Boolean) {
-        listOf(target1 to target1Params, target2 to target2Params).forEach { (v, p) ->
-            setTouchable(v, p, touchable)
-            v?.alpha = if (touchable) 1f else 0.45f
+    private fun screenSize(): Point {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            val b = wm.currentWindowMetrics.bounds; Point(b.width(), b.height())
+        } else {
+            @Suppress("DEPRECATION")
+            Point().also { wm.defaultDisplay.getRealSize(it) }
         }
     }
-
-    private fun setKeepScreenOn(on: Boolean) {
-        val v = panel ?: return; val p = panelParams ?: return
-        p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        else p.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
-        runCatching { wm.updateViewLayout(v, p) }
-    }
-
-    // ---------- Temporizador ----------
-
-    private fun start() {
-        cfg = Config.load(this)
-        if (cfg.action == Action.SEQUENCE) {
-            steps = Recording.load(this)
-            if (steps.isEmpty()) {
-                Toast.makeText(this, "Primero graba una secuencia con ● Grabar", Toast.LENGTH_LONG).show()
-                return
-            }
-        } else if (target1 == null) return
-
-        running = true; count = 0
-        setTargetsTouchable(false)
-        setKeepScreenOn(cfg.keepScreenOn)
-        nextAt = SystemClock.elapsedRealtime() + if (cfg.firstImmediately) 300L else nextDelay()
-        handler.removeCallbacks(tick)
-        handler.post(tick)
-    }
-
-    fun stop() {
-        running = false
-        playing = false
-        playGen++
-        handler.removeCallbacks(tick)
-        setTargetsTouchable(true)
-        setKeepScreenOn(false)
-        updateStatus()
-    }
-
-    private fun nextDelay(): Long {
-        val base = cfg.intervalMs.toDouble()
-        val j = cfg.jitterPct.coerceIn(0, 90) / 100.0
-        val factor = if (j > 0) 1 + Random.nextDouble(-j, j) else 1.0
-        return (base * factor).toLong().coerceAtLeast(500L)
-    }
-
-    private val tick = object : Runnable {
-        override fun run() {
-            if (!running) return
-            val now = SystemClock.elapsedRealtime()
-            // Si una secuencia aún se está reproduciendo, espera a que termine.
-            if (now >= nextAt && !playing) {
-                performAction()
-                count++
-                if (cfg.maxRepeats in 1..count && !playing) {
-                    stop(); return
-                }
-                nextAt = now + nextDelay()
-            }
-            if (!playing && cfg.maxRepeats in 1..count) {
-                stop(); return
-            }
-            updateStatus()
-            val remaining = nextAt - SystemClock.elapsedRealtime()
-            handler.postDelayed(this, remaining.coerceIn(50L, 1000L))
-        }
-    }
-
-    private fun updateStatus() {
-        val what = if (cfg.action == Action.SEQUENCE) " · ${steps.size} pasos" else ""
-        statusText?.text = when {
-            running && playing -> "Reproduciendo secuencia…  ·  Hechos: $count"
-            running -> {
-                val sec = ((nextAt - SystemClock.elapsedRealtime()).coerceAtLeast(0) + 999) / 1000
-                val limit = if (cfg.maxRepeats > 0) "/${cfg.maxRepeats}" else ""
-                "Próximo en ${format(sec)}  ·  Hechos: $count$limit"
-            }
-            else -> "Detenido · cada ${cfg.intervalValue} ${cfg.unit.label}$what"
-        }
-        playButton?.text = if (running) "■ Detener" else "▶ Iniciar"
-    }
-
-    private fun format(totalSec: Long): String {
-        val h = totalSec / 3600; val m = (totalSec % 3600) / 60; val s = totalSec % 60
-        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
-    }
-
-    // ---------- Gestos ----------
-
-    private fun center(v: View): PointF {
-        val loc = IntArray(2); v.getLocationOnScreen(loc)
-        return PointF(loc[0] + v.width / 2f, loc[1] + v.height / 2f)
-    }
-
-    private fun randomOffset(): PointF {
-        val o = cfg.offsetPx
-        if (o <= 0) return PointF(0f, 0f)
-        return PointF(Random.nextInt(-o, o + 1).toFloat(), Random.nextInt(-o, o + 1).toFloat())
-    }
-
-    private fun withOffset(p: PointF): PointF {
-        val d = randomOffset(); return PointF(p.x + d.x, p.y + d.y)
-    }
-
-    private fun performAction() {
-        if (cfg.action == Action.SEQUENCE) {
-            playSequence(steps); return
-        }
-        val t1 = target1 ?: return
-        val p1 = withOffset(center(t1))
-        val gesture = when (cfg.action) {
-            Action.TAP -> taps(p1, 1)
-            Action.DOUBLE_TAP -> taps(p1, 2)
-            Action.TRIPLE_TAP -> taps(p1, 3)
-            Action.LONG_PRESS -> single(pointPath(p1), cfg.longPressMs.toLong())
-            Action.SWIPE -> {
-                val p2 = withOffset(center(target2 ?: return))
-                single(linePath(p1, p2), cfg.swipeMs.toLong())
-            }
-            Action.SWIPE_LEFT, Action.SWIPE_RIGHT, Action.SWIPE_UP, Action.SWIPE_DOWN ->
-                single(linePath(p1, directionalEnd(p1, cfg.action)), cfg.swipeMs.toLong())
-            Action.SEQUENCE -> return
-        }
-        dispatchGesture(gesture, null, null)
-    }
-
-    /** Punto final de un deslizamiento por dirección, partiendo del objetivo 1. */
-    private fun directionalEnd(p: PointF, a: Action): PointF {
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
-        val dx = w * 0.45f; val dy = h * 0.35f
-        val end = when (a) {
-            Action.SWIPE_LEFT -> PointF(p.x - dx, p.y)
-            Action.SWIPE_RIGHT -> PointF(p.x + dx, p.y)
-            Action.SWIPE_UP -> PointF(p.x, p.y - dy)
-            else -> PointF(p.x, p.y + dy)
-        }
-        return PointF(end.x.coerceIn(5f, w - 5f), end.y.coerceIn(5f, h - 5f))
-    }
-
-    /** Reproduce los pasos uno tras otro, respetando las pausas grabadas. */
-    private fun playSequence(list: List<Step>) {
-        if (list.isEmpty()) return
-        playing = true
-        val gen = ++playGen
-        val shift = randomOffset() // misma variación para toda la secuencia
-        fun runStep(i: Int) {
-            if (gen != playGen || !running) return
-            if (i >= list.size) { playing = false; updateStatus(); return }
-            val s = list[i]
-            val delay = if (i == 0) 0L else s.delayMs.coerceIn(0L, 10 * 60_000L)
-            handler.postDelayed({
-                if (gen != playGen || !running) return@postDelayed
-                val ok = dispatchGesture(stepGesture(s, shift), object : GestureResultCallback() {
-                    override fun onCompleted(g: GestureDescription?) = runStep(i + 1)
-                    override fun onCancelled(g: GestureDescription?) = runStep(i + 1)
-                }, null)
-                if (!ok) runStep(i + 1)
-            }, delay)
-        }
-        runStep(0)
-        updateStatus()
-    }
-
-    private fun stepGesture(s: Step, shift: PointF): GestureDescription {
-        val pts = s.points.map { PointF(it.x + shift.x, it.y + shift.y) }
-        val path = Path().apply {
-            moveTo(pts[0].x, pts[0].y)
-            for (k in 1 until pts.size) lineTo(pts[k].x, pts[k].y)
-        }
-        return single(path, s.durationMs)
-    }
-
-    private fun single(path: Path, durationMs: Long) = GestureDescription.Builder()
-        .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs.coerceIn(30L, 59_000L)))
-        .build()
-
-    /** N toques rápidos en el mismo punto, dentro de un solo gesto (sirve para doble/triple toque). */
-    private fun taps(p: PointF, n: Int): GestureDescription {
-        val b = GestureDescription.Builder()
-        for (i in 0 until n) {
-            b.addStroke(GestureDescription.StrokeDescription(pointPath(p), i * 120L, 40L))
-        }
-        return b.build()
-    }
-
-    private fun pointPath(p: PointF) = Path().apply { moveTo(p.x, p.y) }
-    private fun linePath(a: PointF, b: PointF) = Path().apply { moveTo(a.x, a.y); lineTo(b.x, b.y) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    // ---------- Grabación ----------
-
-    /**
-     * Pone una capa transparente sobre toda la pantalla que captura tus toques y deslizamientos.
-     * Cada gesto se guarda y, al instante, se "pasa" a la app de abajo para que reaccione
-     * como siempre (así puedes grabar una secuencia de varias pantallas).
-     */
-    private fun openRecorder() {
-        closeRecorder(save = false)
-        panel?.visibility = View.GONE
-
-        val rec = RecorderView(this)
-        val rp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.START }
-        rec.onGesture = { step -> passThrough(step) }
-        wm.addView(rec, rp)
-        recorder = rec; recorderParams = rp
-
-        // Barra de herramientas encima de la capa de grabación.
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg()
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-        }
-        val handle = TextView(this).apply {
-            text = "⠿ ● Grabando: haz tus toques en la pantalla"
-            setTextColor(Color.rgb(255, 138, 128)); textSize = 12f
-        }
-        recCountText = TextView(this).apply { setTextColor(Color.WHITE); text = "0 pasos" }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(Button(this@ClickService).apply {
-                text = "✓ Guardar"; setOnClickListener { closeRecorder(save = true) }
-            })
-            addView(Button(this@ClickService).apply {
-                text = "↶ Quitar último"; setOnClickListener { rec.undo(); updateRecCount() }
-            })
-            addView(Button(this@ClickService).apply {
-                text = "✕"; setOnClickListener { closeRecorder(save = false) }
-            })
-        }
-        bar.addView(handle); bar.addView(recCountText); bar.addView(row)
-        val bp = overlayParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            dp(12), dp(40)
-        )
-        makeDraggable(handle, bp, moveView = bar) {}
-        wm.addView(bar, bp)
-        recToolbar = bar
-    }
-
-    /** Envía el gesto grabado a la app de abajo: la capa deja pasar toques mientras se ejecuta. */
-    private fun passThrough(step: Step) {
-        updateRecCount()
-        val rec = recorder ?: return
-        setTouchable(rec, recorderParams, false)
-        val restore = { if (recorder === rec) setTouchable(rec, recorderParams, true) }
-        val ok = dispatchGesture(stepGesture(step, PointF(0f, 0f)), object : GestureResultCallback() {
-            override fun onCompleted(g: GestureDescription?) { handler.postDelayed(restore, 50) }
-            override fun onCancelled(g: GestureDescription?) { handler.postDelayed(restore, 50) }
-        }, null)
-        if (!ok) restore()
-    }
-
-    private fun updateRecCount() {
-        recCountText?.text = "${recorder?.steps?.size ?: 0} pasos (se van ejecutando en la app de abajo)"
-    }
-
-    private fun closeRecorder(save: Boolean) {
-        val rec = recorder
-        if (save && rec != null) {
-            if (rec.steps.isEmpty()) {
-                Toast.makeText(this, "No grabaste ningún paso", Toast.LENGTH_SHORT).show()
-            } else {
-                Recording.save(this, rec.steps.toList())
-                steps = Recording.load(this)
-                Toast.makeText(this, "Secuencia guardada: ${steps.size} pasos", Toast.LENGTH_SHORT).show()
-            }
-        }
-        listOf(rec, recToolbar).forEach { v -> if (v != null) runCatching { wm.removeView(v) } }
-        recorder = null; recorderParams = null; recToolbar = null; recCountText = null
-        panel?.visibility = View.VISIBLE
-        updateStatus()
-    }
-
-    /** Capa de grabación: convierte cada toque/deslizamiento en un [Step] y lo dibuja. */
-    private class RecorderView(ctx: Context) : View(ctx) {
-        val steps = mutableListOf<Step>()
-        var onGesture: ((Step) -> Unit)? = null
-
-        private val current = mutableListOf<PointF>()
-        private var downTime = 0L
-        private var lastUpTime = 0L
-        private val tapSlop = 12f * ctx.resources.displayMetrics.density // menos de esto = toque
-
-        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(255, 82, 82); strokeWidth = 6f; style = Paint.Style.STROKE
-        }
-        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(200, 255, 82, 82) }
-        private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textAlign = Paint.Align.CENTER; textSize = 30f; isFakeBoldText = true
-        }
-
-        init { setBackgroundColor(Color.argb(40, 255, 0, 0)) }
-
-        fun undo() { if (steps.isNotEmpty()) { steps.removeAt(steps.lastIndex); invalidate() } }
-
-        override fun onTouchEvent(e: MotionEvent): Boolean {
-            val p = PointF(e.rawX, e.rawY)
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    current.clear(); current.add(p); downTime = e.eventTime
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val last = current.lastOrNull() ?: return true
-                    if (hypot(p.x - last.x, p.y - last.y) > 15f && current.size < 80) current.add(p)
-                    invalidate()
-                }
-                MotionEvent.ACTION_UP -> {
-                    current.add(p)
-                    val first = current.first()
-                    val moved = current.maxOf { hypot(it.x - first.x, it.y - first.y) }
-                    val pts = if (moved < tapSlop) listOf(first) else current.toList()
-                    val dur = (e.eventTime - downTime).coerceAtLeast(40L)
-                    val delay = if (steps.isEmpty()) 0L else (downTime - lastUpTime).coerceAtLeast(50L)
-                    lastUpTime = e.eventTime
-                    val step = Step(pts, dur, delay)
-                    steps.add(step); current.clear(); invalidate()
-                    onGesture?.invoke(step)
-                }
-                MotionEvent.ACTION_CANCEL -> { current.clear(); invalidate() }
-            }
-            return true
-        }
-
-        override fun onDraw(c: Canvas) {
-            val loc = IntArray(2); getLocationOnScreen(loc)
-            val ox = loc[0].toFloat(); val oy = loc[1].toFloat()
-            steps.forEachIndexed { i, s ->
-                if (s.points.size > 1) {
-                    val path = Path()
-                    path.moveTo(s.points[0].x - ox, s.points[0].y - oy)
-                    s.points.drop(1).forEach { path.lineTo(it.x - ox, it.y - oy) }
-                    c.drawPath(path, line)
-                    val end = s.points.last()
-                    c.drawCircle(end.x - ox, end.y - oy, 10f, dot)
-                }
-                val a = s.points[0]
-                c.drawCircle(a.x - ox, a.y - oy, 26f, dot)
-                c.drawText("${i + 1}", a.x - ox, a.y - oy + 10f, num)
-            }
-            if (current.size > 1) {
-                val path = Path()
-                path.moveTo(current[0].x - ox, current[0].y - oy)
-                current.drop(1).forEach { path.lineTo(it.x - ox, it.y - oy) }
-                c.drawPath(path, line)
-            }
-        }
-    }
-
-    // ---------- Vista del objetivo (punto de mira) ----------
-
-    private class TargetView(ctx: Context, private val label: String, private val color: Int) : View(ctx) {
-        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 5f; this.color = color
-        }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Color.argb(70, Color.red(color), Color.green(color), Color.blue(color))
-        }
-        private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Color.WHITE; textAlign = Paint.Align.CENTER; isFakeBoldText = true
-        }
-
-        override fun onDraw(c: Canvas) {
-            val cx = width / 2f; val cy = height / 2f; val r = width / 2f - 4f
-            c.drawCircle(cx, cy, r, fill)
-            c.drawCircle(cx, cy, r, ring)
-            c.drawLine(cx - r * 0.5f, cy, cx + r * 0.5f, cy, ring)
-            c.drawLine(cx, cy - r * 0.5f, cx, cy + r * 0.5f, ring)
-            text.textSize = width / 4f
-            c.drawText(label, cx + r * 0.55f, cy - r * 0.35f, text)
-        }
-    }
 }

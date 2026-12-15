@@ -1,0 +1,230 @@
+package com.autoclic.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Qué hace un perfil. */
+enum class Mode(val emoji: String, val title: String) {
+    TAP("👆", "Toque"),
+    DOUBLE_TAP("✌️", "Doble toque"),
+    LONG_PRESS("✋", "Mantener"),
+    SWIPE("↕️", "Deslizar"),
+    GUARD("🛡️", "Anti-AFK"),
+    RECORDED("⏺️", "Grabación"),
+}
+
+/** Dirección (deslizar, joystick, esquina). */
+enum class Dir(val arrow: String, val dx: Float, val dy: Float) {
+    UP("↑", 0f, -1f), DOWN("↓", 0f, 1f), LEFT("←", -1f, 0f), RIGHT("→", 1f, 0f), CUSTOM("1→2", 0f, 0f);
+}
+
+class Profile(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "Nuevo perfil",
+    var mode: Mode = Mode.TAP,
+    // Tiempo
+    var intervalSec: Int = 600,
+    var jitterPct: Int = 25,
+    var offsetPx: Int = 0,
+    var maxRepeats: Int = 0,
+    var firstNow: Boolean = false,
+    // Toque / mantener / deslizar
+    var longPressMs: Int = 1000,
+    var swipeDir: Dir = Dir.UP,
+    var swipeMs: Int = 400,
+    // Anti-AFK
+    var gSteps: Boolean = true,
+    var gStepMs: Int = 900,
+    var gCamera: Boolean = true,
+    var gButton: Boolean = false,
+    var gCommands: Boolean = false,
+    var commands: String = "",
+    var needSend: Boolean = false,
+    var gAnchor: Boolean = false,
+    var anchorDir: Dir = Dir.UP,
+    var anchorMs: Int = 3000,
+    var joySizeDp: Int = 60,
+    // Grabación
+    var recording: List<Group> = emptyList(),
+    // Juego
+    var gamePkg: String = "",
+    var gameLabel: String = "",
+    var reopen: Boolean = true,
+    var reopenAfterMin: Int = 3,
+    var reconnectWaitSec: Int = 20,
+    var reconnect: List<Group> = emptyList(),
+    // Pantalla
+    var keepScreenOn: Boolean = true,
+    var dimScreen: Boolean = false,
+    var takeControlMin: Int = 10,
+    // Posición de los círculos (x,y de la ventana), por nombre
+    var markers: MutableMap<String, IntArray> = mutableMapOf(),
+) {
+    val commandList get() = commands.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Círculos que hay que colocar en pantalla para este perfil. */
+    fun neededMarkers(): List<String> = when (mode) {
+        Mode.TAP, Mode.DOUBLE_TAP, Mode.LONG_PRESS -> listOf("p1")
+        Mode.SWIPE -> if (swipeDir == Dir.CUSTOM) listOf("p1", "p2") else listOf("p1")
+        Mode.GUARD -> buildList {
+            if (gSteps || gAnchor) add("joy")
+            if (gCamera) add("cam")
+            if (gButton) add("btn")
+            if (gCommands) { add("chat"); if (needSend) add("send") }
+        }
+        Mode.RECORDED -> emptyList()
+    }
+
+    fun summary(): String {
+        val what = when (mode) {
+            Mode.GUARD -> "Anti-AFK"
+            Mode.SWIPE -> "Deslizar ${swipeDir.arrow}"
+            Mode.RECORDED -> "Grabación (${recording.size} pasos)"
+            else -> mode.title
+        }
+        val game = if (gamePkg.isNotEmpty()) " · $gameLabel" else ""
+        return "$what · cada ${fmtInterval(intervalSec)}$game"
+    }
+
+    fun copy(): Profile = fromJson(toJson())
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("name", name); put("mode", mode.name)
+        put("intervalSec", intervalSec); put("jitterPct", jitterPct); put("offsetPx", offsetPx)
+        put("maxRepeats", maxRepeats); put("firstNow", firstNow)
+        put("longPressMs", longPressMs); put("swipeDir", swipeDir.name); put("swipeMs", swipeMs)
+        put("gSteps", gSteps); put("gStepMs", gStepMs); put("gCamera", gCamera); put("gButton", gButton)
+        put("gCommands", gCommands); put("commands", commands); put("needSend", needSend)
+        put("gAnchor", gAnchor); put("anchorDir", anchorDir.name); put("anchorMs", anchorMs)
+        put("joySizeDp", joySizeDp)
+        put("recording", groupsToJson(recording))
+        put("gamePkg", gamePkg); put("gameLabel", gameLabel); put("reopen", reopen)
+        put("reopenAfterMin", reopenAfterMin); put("reconnectWaitSec", reconnectWaitSec)
+        put("reconnect", groupsToJson(reconnect))
+        put("keepScreenOn", keepScreenOn); put("dimScreen", dimScreen); put("takeControlMin", takeControlMin)
+        put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().put(v[0]).put(v[1])) } })
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): Profile {
+            val d = Profile()
+            return Profile(
+                id = o.optString("id", d.id),
+                name = o.optString("name", d.name),
+                mode = enumOr(o.optString("mode"), d.mode),
+                intervalSec = o.optInt("intervalSec", d.intervalSec),
+                jitterPct = o.optInt("jitterPct", d.jitterPct),
+                offsetPx = o.optInt("offsetPx", d.offsetPx),
+                maxRepeats = o.optInt("maxRepeats", d.maxRepeats),
+                firstNow = o.optBoolean("firstNow", d.firstNow),
+                longPressMs = o.optInt("longPressMs", d.longPressMs),
+                swipeDir = enumOr(o.optString("swipeDir"), d.swipeDir),
+                swipeMs = o.optInt("swipeMs", d.swipeMs),
+                gSteps = o.optBoolean("gSteps", d.gSteps),
+                gStepMs = o.optInt("gStepMs", d.gStepMs),
+                gCamera = o.optBoolean("gCamera", d.gCamera),
+                gButton = o.optBoolean("gButton", d.gButton),
+                gCommands = o.optBoolean("gCommands", d.gCommands),
+                commands = o.optString("commands", d.commands),
+                needSend = o.optBoolean("needSend", d.needSend),
+                gAnchor = o.optBoolean("gAnchor", d.gAnchor),
+                anchorDir = enumOr(o.optString("anchorDir"), d.anchorDir),
+                anchorMs = o.optInt("anchorMs", d.anchorMs),
+                joySizeDp = o.optInt("joySizeDp", d.joySizeDp),
+                recording = groupsFromJson(o.optJSONArray("recording")),
+                gamePkg = o.optString("gamePkg", ""),
+                gameLabel = o.optString("gameLabel", ""),
+                reopen = o.optBoolean("reopen", d.reopen),
+                reopenAfterMin = o.optInt("reopenAfterMin", d.reopenAfterMin),
+                reconnectWaitSec = o.optInt("reconnectWaitSec", d.reconnectWaitSec),
+                reconnect = groupsFromJson(o.optJSONArray("reconnect")),
+                keepScreenOn = o.optBoolean("keepScreenOn", d.keepScreenOn),
+                dimScreen = o.optBoolean("dimScreen", d.dimScreen),
+                takeControlMin = o.optInt("takeControlMin", d.takeControlMin),
+                markers = mutableMapOf<String, IntArray>().also { m ->
+                    val mo = o.optJSONObject("markers") ?: return@also
+                    mo.keys().forEach { k ->
+                        val a = mo.optJSONArray(k) ?: return@forEach
+                        m[k] = intArrayOf(a.optInt(0), a.optInt(1))
+                    }
+                },
+            )
+        }
+
+        private inline fun <reified T : Enum<T>> enumOr(name: String?, def: T): T =
+            runCatching { enumValueOf<T>(name ?: "") }.getOrDefault(def)
+
+        fun groupsToJson(groups: List<Group>) = JSONArray().also { arr ->
+            groups.forEach { g ->
+                val tracks = JSONArray()
+                g.tracks.forEach { t ->
+                    val pts = JSONArray()
+                    t.pts.forEach { p -> pts.put(p.t); pts.put(p.x.toDouble()); pts.put(p.y.toDouble()) }
+                    tracks.put(pts)
+                }
+                arr.put(JSONObject().put("w", g.delayMs).put("t", tracks))
+            }
+        }
+
+        fun groupsFromJson(arr: JSONArray?): List<Group> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val ta = o.optJSONArray("t") ?: return@mapNotNull null
+                val tracks = (0 until ta.length()).mapNotNull { j ->
+                    val p = ta.optJSONArray(j) ?: return@mapNotNull null
+                    val pts = (0 until p.length() / 3).map { k ->
+                        TP(p.getLong(k * 3), p.getDouble(k * 3 + 1).toFloat(), p.getDouble(k * 3 + 2).toFloat())
+                    }
+                    if (pts.isEmpty()) null else Track(pts)
+                }
+                if (tracks.isEmpty()) null else Group(o.optLong("w"), tracks)
+            }
+        }
+
+        /** Plantillas para crear perfiles nuevos. */
+        fun template(mode: Mode): Profile = when (mode) {
+            Mode.GUARD -> Profile(name = "Anti-AFK", mode = Mode.GUARD, intervalSec = 180, jitterPct = 35)
+            Mode.SWIPE -> Profile(name = "Deslizar", mode = Mode.SWIPE, intervalSec = 30, swipeDir = Dir.UP)
+            Mode.RECORDED -> Profile(name = "Mi grabación", mode = Mode.RECORDED, intervalSec = 300)
+            else -> Profile(name = mode.title, mode = mode, intervalSec = 600)
+        }
+    }
+}
+
+fun fmtInterval(sec: Int): String = when {
+    sec < 60 -> "$sec s"
+    sec < 3600 -> if (sec % 60 == 0) "${sec / 60} min" else "${sec / 60} min ${sec % 60} s"
+    else -> if (sec % 3600 == 0) "${sec / 3600} h" else "${sec / 3600} h ${(sec % 3600) / 60} min"
+}
+
+/** Guarda los perfiles en el teléfono (SharedPreferences, en JSON). */
+object Store {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("autoclic2", Context.MODE_PRIVATE)
+
+    fun all(ctx: Context): MutableList<Profile> {
+        val raw = prefs(ctx).getString("profiles", "[]")
+        return runCatching {
+            val a = JSONArray(raw)
+            (0 until a.length()).map { Profile.fromJson(a.getJSONObject(it)) }.toMutableList()
+        }.getOrDefault(mutableListOf())
+    }
+
+    private fun saveAll(ctx: Context, list: List<Profile>) {
+        val a = JSONArray(); list.forEach { a.put(it.toJson()) }
+        prefs(ctx).edit().putString("profiles", a.toString()).apply()
+    }
+
+    fun get(ctx: Context, id: String) = all(ctx).firstOrNull { it.id == id }
+
+    fun save(ctx: Context, p: Profile) {
+        val list = all(ctx)
+        val i = list.indexOfFirst { it.id == p.id }
+        if (i >= 0) list[i] = p else list.add(p)
+        saveAll(ctx, list)
+    }
+
+    fun delete(ctx: Context, id: String) = saveAll(ctx, all(ctx).filter { it.id != id })
+}
