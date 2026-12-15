@@ -1,4 +1,4 @@
-# AutoClic 2.0
+# AutoClic 2.1
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -17,6 +17,15 @@ Requiere **Android 8.0 o superior**.
 - **Grabación**: repite lo que tú hagas, con varios dedos a la vez y con las pausas reales.
 - **Vigila el juego**: se pausa si sales y sigue al volver; si el juego se cierra, lo reabre
   y repite tus toques de reconexión.
+- **📡 Reconectar si el servidor te saca** (nuevo en 2.1): le muestras una vez cómo se ve
+  la pantalla de desconexión (botón 📸 en el panel o una captura de la galería) y marcas
+  la zona del mensaje. Cada 20 s compara la pantalla; si coincide dos veces seguidas,
+  repite tus toques de reconexión (🔁). En Android 11+ no pide nada; en Android 10 o menor
+  (Huawei P40 Lite) pide permiso de "grabar pantalla" al iniciar.
+- **📱 Prepara tu teléfono** (nuevo en 2.1): lista con los ajustes de Xiaomi y Huawei para
+  que no cierren la app (batería, inicio automático, ventanas en segundo plano, fijar en
+  recientes) con botones que abren cada ajuste.
+- **Notificación fija** mientras funciona, para que el sistema no la cierre.
 - **✋ Tomar control**: pausa unos minutos para que juegues tú; después sigue sola.
 - Pantalla encendida, brillo al mínimo, tiempo variable para que no sea siempre exacto.
 
@@ -26,7 +35,7 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.0.apk`
+   `adb install -r AutoClic-v2.1.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 
@@ -38,6 +47,5 @@ Requiere **Android 8.0 o superior**.
    arrastra cada círculo sobre su control (Joystick, Cámara, Botón, Chat).
 4. Pulsa **▶ Iniciar**. El panel se vuelve una píldora con la cuenta regresiva,
    **✋** (tomar control) y **■** (detener).
-
-Consejo: en Xiaomi pon AutoClic en *Ajustes → Batería → Sin restricciones* y deja el
-teléfono cargando.
+5. En la pantalla principal toca **Prepara tu Xiaomi/Huawei** y completa la lista.
+   Deja el teléfono cargando y sin bloqueo de pantalla.

@@ -55,6 +55,13 @@ class Profile(
     var reopenAfterMin: Int = 3,
     var reconnectWaitSec: Int = 20,
     var reconnect: List<Group> = emptyList(),
+    // Detectar desconexión del servidor (comparando una zona de la pantalla)
+    var dcOn: Boolean = false,
+    var dcRect: FloatArray = floatArrayOf(),   // l, t, r, b (0..1) o vacío
+    var dcRef: String = "",                    // miniatura guardada (Vision.encode)
+    var dcLand: Boolean = true,                // la captura guardada era horizontal
+    var dcEverySec: Int = 20,
+    var dcMin: Int = 80,                       // parecido mínimo (%) para decir "desconectado"
     // Pantalla
     var keepScreenOn: Boolean = true,
     var dimScreen: Boolean = false,
@@ -62,6 +69,9 @@ class Profile(
     // Posición de los círculos (x,y de la ventana), por nombre
     var markers: MutableMap<String, IntArray> = mutableMapOf(),
 ) {
+    val hasDcRef get() = dcRef.isNotEmpty() && dcRect.size == 4
+    fun dcRectF() = android.graphics.RectF(dcRect[0], dcRect[1], dcRect[2], dcRect[3])
+
     val commandList get() = commands.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
     /** Círculos que hay que colocar en pantalla para este perfil. */
@@ -103,6 +113,8 @@ class Profile(
         put("gamePkg", gamePkg); put("gameLabel", gameLabel); put("reopen", reopen)
         put("reopenAfterMin", reopenAfterMin); put("reconnectWaitSec", reconnectWaitSec)
         put("reconnect", groupsToJson(reconnect))
+        put("dcOn", dcOn); put("dcRef", dcRef); put("dcLand", dcLand); put("dcEverySec", dcEverySec); put("dcMin", dcMin)
+        put("dcRect", JSONArray().also { a -> dcRect.forEach { a.put(it.toDouble()) } })
         put("keepScreenOn", keepScreenOn); put("dimScreen", dimScreen); put("takeControlMin", takeControlMin)
         put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().put(v[0]).put(v[1])) } })
     }
@@ -140,6 +152,12 @@ class Profile(
                 reopenAfterMin = o.optInt("reopenAfterMin", d.reopenAfterMin),
                 reconnectWaitSec = o.optInt("reconnectWaitSec", d.reconnectWaitSec),
                 reconnect = groupsFromJson(o.optJSONArray("reconnect")),
+                dcOn = o.optBoolean("dcOn", d.dcOn),
+                dcRect = o.optJSONArray("dcRect")?.let { a -> FloatArray(a.length()) { a.optDouble(it).toFloat() } } ?: floatArrayOf(),
+                dcRef = o.optString("dcRef", ""),
+                dcLand = o.optBoolean("dcLand", d.dcLand),
+                dcEverySec = o.optInt("dcEverySec", d.dcEverySec),
+                dcMin = o.optInt("dcMin", d.dcMin),
                 keepScreenOn = o.optBoolean("keepScreenOn", d.keepScreenOn),
                 dimScreen = o.optBoolean("dimScreen", d.dimScreen),
                 takeControlMin = o.optInt("takeControlMin", d.takeControlMin),
@@ -227,4 +245,12 @@ object Store {
     }
 
     fun delete(ctx: Context, id: String) = saveAll(ctx, all(ctx).filter { it.id != id })
+
+    /** Último perfil iniciado (para el botón grande de la pantalla principal). */
+    fun lastId(ctx: Context) = prefs(ctx).getString("last", "") ?: ""
+    fun setLast(ctx: Context, id: String) = prefs(ctx).edit().putString("last", id).apply()
+
+    /** Pasos de "Preparar el teléfono" que no se pueden comprobar solos. */
+    fun mark(ctx: Context, key: String) = prefs(ctx).getBoolean("setup_$key", false)
+    fun setMark(ctx: Context, key: String, v: Boolean) = prefs(ctx).edit().putBoolean("setup_$key", v).apply()
 }

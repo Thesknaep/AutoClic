@@ -39,7 +39,7 @@ class ClickService : AccessibilityService() {
             private set
     }
 
-    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, REOPENING, RECORDING }
+    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, REOPENING, RECONNECTING, RECORDING }
 
     private sealed class Item {
         class Gest(val groups: List<Group>) : Item()
@@ -74,6 +74,16 @@ class ClickService : AccessibilityService() {
     private var recorderParams: WindowManager.LayoutParams? = null
     private var recBar: View? = null
     private var recCount: TextView? = null
+    private var dotView: View? = null
+
+    // Detección de desconexión
+    private var dcRefCache: Vision.Ref? = null
+    private var dcNextAt = 0L
+    private var dcHits = 0
+    private var dcBusy = false
+    private var dcFailNotified = false
+    private var reconnects = 0
+    private var picker: View? = null
 
     // ---------------- Ciclo de vida ----------------
 
@@ -105,7 +115,7 @@ class ClickService : AccessibilityService() {
 
     /** Llamado desde la pantalla principal: abre el panel para este perfil. */
     fun openProfile(p: Profile) {
-        closeAll()
+        closeAll(stopKeepAlive = false)
         profile = p
         state = State.SETUP
         showMarkers()
@@ -113,9 +123,11 @@ class ClickService : AccessibilityService() {
         if (p.gamePkg.isNotEmpty()) launchGame(p)
     }
 
-    fun closeAll() {
+    fun closeAll(stopKeepAlive: Boolean = true) {
         stopRun()
         closeRecorder(null)
+        closePicker()
+        if (stopKeepAlive) KeepAliveService.stop(this)
         markers.values.forEach { (v, _) -> runCatching { wm.removeView(v) } }
         markers.clear()
         panel?.let { runCatching { wm.removeView(it) } }
@@ -141,7 +153,11 @@ class ClickService : AccessibilityService() {
         centers.clear()
         markers.forEach { (name, pair) -> centers[name] = pair.first.centerOnScreen() }
         setMarkersVisible(false)
-        count = 0; outsideSince = 0
+        count = 0; outsideSince = 0; reconnects = 0
+        dcRefCache = if (p.dcOn && p.hasDcRef) Vision.decode(p.dcRef) else null
+        dcHits = 0; dcFailNotified = false
+        dcNextAt = now() + 10_000
+        if (p.dcOn && !p.hasDcRef) toast("Detección de desconexión: falta marcar la pantalla (📸)")
         state = State.WAITING
         nextAt = now() + if (p.firstNow) 1500L else nextDelay(p)
         buildPanel()
@@ -198,7 +214,7 @@ class ClickService : AccessibilityService() {
             val screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
 
             // Vigilar que el juego esté en pantalla.
-            if (p.gamePkg.isNotEmpty() && state != State.REOPENING && state != State.CONTROL && screenOn) {
+            if (p.gamePkg.isNotEmpty() && state != State.REOPENING && state != State.RECONNECTING && state != State.CONTROL && screenOn) {
                 val inGame = foregroundPkg() == p.gamePkg
                 if (!inGame) {
                     if (outsideSince == 0L) outsideSince = t
@@ -210,9 +226,15 @@ class ClickService : AccessibilityService() {
                 }
             }
 
+            // Revisar cada cierto tiempo si el servidor te desconectó.
+            if (state == State.WAITING && screenOn && dcRefCache != null && !dcBusy && t >= dcNextAt) {
+                dcNextAt = t + p.dcEverySec * 1000L
+                checkDisconnect(p)
+            }
+
             when (state) {
                 State.CONTROL -> if (t >= controlUntil) { state = State.WAITING; nextAt = t + 2000 }
-                State.WAITING -> if (t >= nextAt && screenOn) runCycle(p)
+                State.WAITING -> if (t >= nextAt && screenOn && !dcBusy) runCycle(p)
                 else -> {}
             }
             updateStatus()
@@ -395,6 +417,7 @@ class ClickService : AccessibilityService() {
             if (state != State.REOPENING) return@postDelayed
             if (foregroundPkg() != p.gamePkg) { state = State.OUTSIDE; outsideSince = now(); return@postDelayed }
             outsideSince = 0
+            dcNextAt = now() + 30_000
             if (p.reconnect.isNotEmpty()) {
                 state = State.ACTING
                 val g = ++cycleGen
@@ -403,6 +426,131 @@ class ClickService : AccessibilityService() {
                 state = State.WAITING; nextAt = now() + 5000
             }
         }, p.reconnectWaitSec * 1000L)
+    }
+
+    // ---------------- Detectar desconexión ----------------
+
+    /** Saca una captura sin el panel encima (el panel se oculta un instante). */
+    private fun grabClean(cb: (android.graphics.Bitmap?) -> Unit) {
+        val pv = panel
+        pv?.visibility = View.INVISIBLE
+        handler.postDelayed({
+            Screen.grab(this) { bmp -> pv?.visibility = View.VISIBLE; cb(bmp) }
+        }, 150)
+    }
+
+    /** Parecido (0..100) entre la pantalla actual y la de desconexión, o -1 si no se pudo medir. */
+    private fun measure(p: Profile, ref: Vision.Ref, cb: (Int) -> Unit) {
+        grabClean { bmp ->
+            if (bmp == null) { cb(-1); return@grabClean }
+            val r = p.dcRectF()
+            // Si la captura guardada era horizontal y ahora la pantalla está vertical (o al revés), no se compara.
+            if ((bmp.width > bmp.height) != p.dcLand) { cb(0); return@grabClean }
+            cb(Vision.similarity(ref, Vision.thumb(bmp, r, ref.w, ref.h)))
+        }
+    }
+
+    private fun checkDisconnect(p: Profile) {
+        val ref = dcRefCache ?: return
+        if (p.gamePkg.isNotEmpty() && foregroundPkg() != p.gamePkg) return
+        if (!Screen.canGrab()) {
+            if (!dcFailNotified) { dcFailNotified = true; issue("Sin permiso de captura: inicia el perfil desde la app") }
+            return
+        }
+        dcBusy = true
+        measure(p, ref) { sim ->
+            dcBusy = false
+            if (profile !== p || state != State.WAITING) return@measure
+            if (sim < 0) {
+                if (!dcFailNotified) { dcFailNotified = true; issue("No pude revisar la pantalla") }
+                return@measure
+            }
+            if (sim >= p.dcMin) {
+                dcHits++
+                if (dcHits >= 2) { dcHits = 0; reconnectNow(p) }
+                else dcNextAt = now() + 4000   // confirma de nuevo en 4 s para no equivocarse
+            } else dcHits = 0
+        }
+    }
+
+    private fun reconnectNow(p: Profile) {
+        cancelCycle()
+        reconnects++
+        if (p.reconnect.isEmpty()) {
+            issue("Te desconectaron, pero no grabaste la reconexión (🔁)")
+            dcNextAt = now() + 120_000; return
+        }
+        state = State.RECONNECTING
+        updateStatus()
+        val g = ++cycleGen
+        player.play(p.reconnect) {
+            if (g != cycleGen) return@play
+            state = State.WAITING
+            nextAt = max(nextAt, now() + p.reconnectWaitSec * 1000L)
+            dcNextAt = now() + p.reconnectWaitSec * 1000L + 15_000
+            updateStatus()
+        }
+    }
+
+    /** Botón 📸: captura la pantalla actual y abre el marcador de zona. */
+    private fun captureReference() {
+        val p = profile ?: return
+        if (!Screen.canGrab()) { toast("Inicia el perfil desde la app y acepta el permiso de captura"); return }
+        setMarkersVisible(false)
+        grabClean { bmp ->
+            if (bmp == null) { setMarkersVisible(true); toast("No pude sacar la captura. Inténtalo otra vez."); return@grabClean }
+            openPicker(p, bmp)
+        }
+    }
+
+    private fun openPicker(p: Profile, bmp: android.graphics.Bitmap) {
+        panel?.let { it.visibility = View.GONE; setTouchable(it, panelParams, false) }
+        val initial = if (p.hasDcRef) p.dcRectF() else null
+        val v = RegionPickerView.screen(this, bmp, initial, onSave = { r ->
+            saveReference(p, bmp, r)
+            closePicker(); backFromPicker()
+        }, onCancel = { closePicker(); backFromPicker() })
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.OPAQUE,
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        wm.addView(v, lp)
+        picker = v
+    }
+
+    private fun saveReference(p: Profile, bmp: android.graphics.Bitmap, r: android.graphics.RectF) {
+        Vision.applyTo(p, bmp, r)
+        Store.save(this, p)
+        toast("Listo. Ahora la app reconoce esa pantalla.")
+    }
+
+    private fun closePicker() {
+        picker?.let { runCatching { wm.removeView(it) } }
+        picker = null
+    }
+
+    private fun backFromPicker() {
+        panel?.let { it.visibility = View.VISIBLE; setTouchable(it, panelParams, true) }
+        setMarkersVisible(true)
+        buildPanel()
+    }
+
+    /** Botón 🔍: dice qué tan parecida está la pantalla ahora a la de desconexión. */
+    private fun testDetection() {
+        val p = profile ?: return
+        val ref = (if (p.hasDcRef) Vision.decode(p.dcRef) else null) ?: run { toast("Primero marca la pantalla con 📸"); return }
+        setMarkersVisible(false)
+        measure(p, ref) { sim ->
+            setMarkersVisible(true)
+            when {
+                sim < 0 -> toast("No pude sacar la captura")
+                sim >= p.dcMin -> toast("Parecido $sim % → la app diría: DESCONECTADO")
+                else -> toast("Parecido $sim % → la app diría: conectado (necesita ${p.dcMin} %)")
+            }
+        }
     }
 
     // ---------------- Panel flotante ----------------
@@ -415,56 +563,76 @@ class ClickService : AccessibilityService() {
             wm.addView(l, params)
         }
         layout.removeAllViews()
-        layout.background = Ui.rounded(Ui.PANEL_BG, dp(22).toFloat())
         val params = panelParams!!
 
         if (isRunning) {
-            // Píldora pequeña mientras funciona.
+            // Píldora mínima mientras funciona: ● estado · ✋ tomar control · ■ detener
             layout.orientation = LinearLayout.HORIZONTAL
             layout.gravity = Gravity.CENTER_VERTICAL
-            layout.setPadding(dp(12), dp(4), dp(4), dp(4))
+            layout.background = Ui.rounded(Ui.PANEL_BG, dp(24).toFloat())
+            layout.setPadding(dp(12), dp(5), dp(5), dp(5))
+            val dot = View(this).apply { background = Ui.rounded(Ui.GREEN_LIGHT, dp(5).toFloat()) }
+            dotView = dot
+            layout.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
             val status = TextView(this).apply {
-                setTextColor(Ui.WHITE); textSize = 13f; setPadding(0, 0, dp(8), 0)
+                setTextColor(Ui.WHITE); textSize = 13.5f; setPadding(0, 0, dp(10), 0)
+                setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
             }
             statusView = status
             layout.addView(status)
-            layout.addView(Ui.pillButton(this, "✋", Ui.PANEL_BTN) { toggleControl() })
-            layout.addView(Ui.pillButton(this, "■", Ui.RED) { stopToSetup() })
+            layout.addView(Ui.roundIcon(this, "✋", Ui.PANEL_BTN) { toggleControl() })
+            layout.addView(Ui.roundIcon(this, "■", Ui.RED) { stopToSetup() })
             makeDraggable(status, params, layout)
+            makeDraggable(dot, params, layout)
         } else {
+            dotView = null
             layout.orientation = LinearLayout.VERTICAL
             layout.gravity = Gravity.NO_GRAVITY
-            layout.setPadding(dp(14), dp(10), dp(14), dp(12))
+            layout.background = Ui.rounded(Ui.PANEL_BG, dp(22).toFloat())
+            layout.setPadding(dp(16), dp(12), dp(16), dp(14))
             val title = TextView(this).apply {
-                text = "⠿  ${p.mode.emoji} ${p.name}"; setTextColor(Ui.WHITE); textSize = 15f
+                text = "⠿   ${p.mode.emoji}  ${p.name}"; setTextColor(Ui.WHITE); textSize = 15.5f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
             }
-            val hint = TextView(this).apply {
-                setTextColor(Ui.PANEL_HINT); textSize = 12.5f; setPadding(0, dp(4), 0, dp(8))
-                maxWidth = dp(260)
-                text = when {
-                    p.mode == Mode.RECORDED && p.recording.isEmpty() ->
-                        "Pulsa ⏺ Grabar y haz tus toques en el juego."
-                    markers.isEmpty() -> "Todo listo. Pulsa Iniciar."
-                    else -> "Arrastra cada círculo a su lugar en el juego y pulsa Iniciar."
-                }
-            }
-            statusView = null
-            layout.addView(title); layout.addView(hint)
+            layout.addView(title)
+
+            // Pasos numerados: qué falta hacer antes de iniciar.
+            val steps = mutableListOf<String>()
+            if (markers.isNotEmpty()) steps += "Arrastra cada círculo sobre su botón del juego"
+            if (p.mode == Mode.RECORDED && p.recording.isEmpty()) steps += "Toca ⏺ Grabar y haz tus toques"
+            if (p.gamePkg.isNotEmpty() && (p.reopen || p.dcOn) && p.reconnect.isEmpty()) steps += "Graba cómo reconectar (🔁)"
+            if (p.dcOn && !p.hasDcRef) steps += "Cuando salga la pantalla de desconexión, toca 📸"
+            steps += "Toca ▶ Iniciar"
+            layout.addView(TextView(this).apply {
+                setTextColor(Ui.PANEL_HINT); textSize = 12.5f; setPadding(0, dp(6), 0, dp(10))
+                maxWidth = dp(280); setLineSpacing(0f, 1.2f)
+                text = steps.mapIndexed { i, s -> "${i + 1}.  $s" }.joinToString("\n")
+            })
+
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(Ui.pillButton(this, "▶  Iniciar", Ui.GREEN) { start() })
             if (p.mode == Mode.RECORDED) {
                 val label = if (p.recording.isEmpty()) "⏺  Grabar" else "⏺  Regrabar"
                 row.addView(Ui.pillButton(this, label, Ui.PANEL_BTN) { openRecorder(false) })
             }
+            row.addView(Ui.pillButton(this, "✕", Ui.PANEL_BTN) { closeAll() })
             layout.addView(row)
-            val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
-            if (p.gamePkg.isNotEmpty() && p.reopen) {
-                val label = if (p.reconnect.isEmpty()) "🔁 Grabar reconexión" else "🔁 Reconexión (${p.reconnect.size})"
-                row2.addView(Ui.pillButton(this, label, Ui.PANEL_BTN, small = true) { openRecorder(true) })
+
+            val extras = mutableListOf<View>()
+            if (p.gamePkg.isNotEmpty() && (p.reopen || p.dcOn)) {
+                val label = if (p.reconnect.isEmpty()) "🔁 Grabar reconexión" else "🔁 Reconexión ✓"
+                extras += Ui.pillButton(this, label, Ui.PANEL_BTN, small = true) { openRecorder(true) }
             }
-            row2.addView(Ui.pillButton(this, "✕ Cerrar", Ui.PANEL_BTN, small = true) { closeAll() })
-            layout.addView(row2)
+            if (p.dcOn) {
+                extras += Ui.pillButton(this, if (p.hasDcRef) "📸 Desconexión ✓" else "📸 Marcar desconexión", Ui.PANEL_BTN, small = true) { captureReference() }
+                if (p.hasDcRef) extras += Ui.pillButton(this, "🔍 Probar", Ui.PANEL_BTN, small = true) { testDetection() }
+            }
+            if (extras.isNotEmpty()) {
+                layout.addView(FlowLayout(this, dp(6), maxWidthPx = dp(290)).apply {
+                    setPadding(0, dp(8), 0, 0)
+                    extras.forEach { v -> (v.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = 0; addView(v) }
+                })
+            }
             makeDraggable(title, params, layout)
         }
         runCatching { wm.updateViewLayout(layout, params) }
@@ -475,18 +643,28 @@ class ClickService : AccessibilityService() {
         val v = statusView ?: return
         val p = profile ?: return
         val t = now()
+        val rc = if (reconnects > 0) "  🔁$reconnects" else ""
         val text = when (state) {
-            State.WAITING -> "●  ${clock(nextAt - t)}  ·  $count" + if (p.maxRepeats > 0) "/${p.maxRepeats}" else ""
-            State.ACTING -> "●  Actuando…  ·  $count"
+            State.WAITING -> "${clock(nextAt - t)} · $count" + (if (p.maxRepeats > 0) "/${p.maxRepeats}" else "") + rc
+            State.ACTING -> "Actuando… · $count$rc"
             State.OUTSIDE -> {
                 val left = p.reopenAfterMin * 60_000L - (t - outsideSince)
-                if (p.reopen) "⏸  Fuera del juego · reabre en ${clock(left)}" else "⏸  Fuera del juego"
+                if (p.reopen) "Fuera · reabre en ${clock(left)}" else "Fuera del juego"
             }
-            State.CONTROL -> "✋  Tu control · ${clock(controlUntil - t)}"
-            State.REOPENING -> "🔁  Abriendo el juego…"
+            State.CONTROL -> "Tu control · ${clock(controlUntil - t)}"
+            State.REOPENING -> "Abriendo el juego…"
+            State.RECONNECTING -> "Reconectando…"
             else -> ""
         }
-        v.text = if (t < issueUntil) "⚠ $issueText" else text
+        val warn = t < issueUntil
+        v.text = if (warn) "⚠ $issueText" else text
+        dotView?.background = Ui.rounded(when {
+            warn -> Ui.RED
+            state == State.WAITING -> Ui.GREEN_LIGHT
+            state == State.ACTING -> Ui.ACCENT_LIGHT
+            state == State.RECONNECTING || state == State.REOPENING -> Ui.ACCENT_LIGHT
+            else -> Ui.ORANGE_LIGHT
+        }, dp(5).toFloat())
     }
 
     private fun clock(ms: Long): String {
