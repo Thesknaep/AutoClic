@@ -64,6 +64,23 @@ object G {
     fun hold(from: PointF, to: PointF, ms: Long, ramp: Long = 150) =
         Track(listOf(TP(0, from.x, from.y), TP(ramp, to.x, to.y), TP(ramp + ms, to.x, to.y)))
 
+    /**
+     * Joystick en círculos: toca el centro, va al borde y lo recorre dando vueltas durante [ms].
+     * Cada vuelta dura [lapMs]; [clockwise] cambia el sentido. El personaje camina en círculo.
+     */
+    fun circle(center: PointF, radius: Float, ms: Long, lapMs: Long = 4000, clockwise: Boolean = true): Track {
+        val pts = mutableListOf(TP(0, center.x, center.y))
+        val ramp = 150L
+        val sign = if (clockwise) 1 else -1
+        var t = 0L
+        while (t <= ms) {
+            val a = sign * 2 * Math.PI * t / lapMs - Math.PI / 2
+            pts += TP(ramp + t, center.x + (radius * Math.cos(a)).toFloat(), center.y + (radius * Math.sin(a)).toFloat())
+            t += 50
+        }
+        return Track(pts)
+    }
+
     fun swipe(a: PointF, b: PointF, ms: Long) =
         Track(listOf(TP(0, a.x, a.y), TP(ms, b.x, b.y)))
 

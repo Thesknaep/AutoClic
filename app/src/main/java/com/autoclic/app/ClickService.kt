@@ -359,7 +359,11 @@ class ClickService : AccessibilityService() {
         }
     }
 
-    private fun stepWait(s: RStep) = (s.waitSec * 1000L).coerceAtLeast(800L)
+    /** Espera antes del paso; si es "al azar", un tiempo distinto cada vez entre el mínimo y el máximo. */
+    private fun stepWait(s: RStep): Long {
+        val sec = if (s.randomWait) Random.nextInt(s.waitSec, s.waitMaxSec + 1) else s.waitSec
+        return (sec * 1000L).coerceAtLeast(800L)
+    }
 
     /** Rutina: hace el paso que toca, pasa al siguiente y programa su espera. */
     private fun runRoutineStep(p: Profile) {
@@ -397,6 +401,14 @@ class ClickService : AccessibilityService() {
                 val r = dp(p.joySizeDp).toFloat()
                 val to = PointF(joy.x + s.dir.dx * r, joy.y + s.dir.dy * r)
                 listOf(Item.Gest(listOf(G.group(0, G.hold(joy, to, s.ms.toLong().coerceAtLeast(200L))))))
+            }
+        }
+        StepKind.CIRCLE -> {
+            val joy = m("joy")
+            if (joy == null) emptyList() else {
+                val r = dp(p.joySizeDp).toFloat()
+                listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r, s.ms.toLong().coerceAtLeast(1000L),
+                    lapMs = Random.nextLong(3200, 4800), clockwise = Random.nextBoolean())))))
             }
         }
         StepKind.TAP -> m(s.marker)?.let { pt ->

@@ -29,7 +29,7 @@ import android.widget.Toast
 /** Pantallas de la app: inicio, editor de perfil, preparar el teléfono. Interfaz hecha en código. */
 class MainActivity : Activity() {
 
-    private enum class Page { HOME, EDITOR, SETUP, HISTORY, WELCOME }
+    private enum class Page { HOME, EDITOR, SETUP, HISTORY, WELCOME, PRIVATE }
 
     private var screen = Page.HOME
     private var editing: Profile? = null
@@ -73,6 +73,14 @@ class MainActivity : Activity() {
 
     override fun onPause() { visible = false; super.onPause() }
 
+    override fun onStop() { Lock.left(); super.onStop() }
+
+    override fun onStart() {
+        super.onStart()
+        // Si saliste más de 1 minuto, la zona privada se cierra y vuelves al inicio.
+        if (Lock.back() && (screen == Page.PRIVATE || editing?.priv == true)) { editing = null; pickingBmp = null; screen = Page.HOME }
+    }
+
     override fun onResume() {
         super.onResume()
         visible = true
@@ -97,6 +105,7 @@ class MainActivity : Activity() {
             screen == Page.SETUP -> renderSetup()
             screen == Page.HISTORY -> renderHistory()
             screen == Page.WELCOME -> renderWelcome()
+            screen == Page.PRIVATE && Lock.unlocked -> renderPrivate()
             else -> renderHome()
         }
     }
@@ -111,7 +120,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun goHome() { editing = null; screen = Page.HOME; renderHome() }
+    private fun goHome() {
+        val wasPrivate = editing?.priv == true
+        editing = null
+        if (wasPrivate && Lock.unlocked) renderPrivate() else { screen = Page.HOME; renderHome() }
+    }
 
     private fun dp(v: Number) = Ui.dp(this, v)
 
@@ -248,8 +261,9 @@ class MainActivity : Activity() {
         val themes = arrayOf("Como el sistema", "Claro", "Oscuro")
         AlertDialog.Builder(this).setTitle("Ajustes")
             .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}",
-                "📤  Exportar perfiles", "📥  Importar perfiles", "🔄  Actualizaciones", "ℹ️  Acerca de AutoClic")) { _, i ->
+                "📤  Exportar perfiles", "📥  Importar perfiles", "🔄  Actualizaciones", "ℹ️  Acerca de AutoClic", "🔒  Zona privada")) { _, i ->
                 when (i) {
+                    7 -> openPrivate()
                     6 -> renderWelcome(aboutOnly = true)
                     5 -> updatesDialog()
                     3 -> askExport()
@@ -261,6 +275,154 @@ class MainActivity : Activity() {
                     2 -> renderSetup()
                 }
             }.show()
+    }
+
+    // =====================================================================
+    // ZONA PRIVADA (usuario y contraseña)
+    // =====================================================================
+
+    private fun openPrivate() {
+        when {
+            Lock.unlocked -> renderPrivate()
+            !Lock.isSet(this) -> createLockDialog(first = true)
+            else -> loginDialog()
+        }
+    }
+
+    private fun credBox(withRepeat: Boolean): Triple<LinearLayout, Pair<EditText, EditText>, EditText?> {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        val user = EditText(this).apply { hint = "Usuario"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD }
+        val pass = EditText(this).apply { hint = "Contraseña"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        box.addView(user); box.addView(pass)
+        val rep = if (withRepeat) EditText(this).apply { hint = "Repite la contraseña"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }.also { box.addView(it) } else null
+        return Triple(box, user to pass, rep)
+    }
+
+    private fun createLockDialog(first: Boolean) {
+        val (box, up, rep) = credBox(withRepeat = true)
+        box.addView(Ui.text(this, (if (first) "Crea tu usuario y contraseña para la zona privada. " else "") +
+            "Se guardan solo en este teléfono, cifrados. Si la olvidas, la única salida es borrar la zona privada y sus perfiles.",
+            12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) }, 0)
+        val d = AlertDialog.Builder(this).setTitle(if (first) "🔒 Crear zona privada" else "🔑 Cambiar usuario y contraseña").setView(box)
+            .setPositiveButton("Guardar", null).setNegativeButton("Cancelar", null).create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val u = up.first.text.toString().trim(); val pw = up.second.text.toString()
+                when {
+                    u.length < 3 -> up.first.error = "Mínimo 3 letras"
+                    pw.length < 6 -> up.second.error = "Mínimo 6 caracteres"
+                    pw != rep!!.text.toString() -> rep.error = "No coincide"
+                    else -> {
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                        Thread {
+                            Lock.create(this, u, pw)
+                            runOnUiThread {
+                                d.dismiss()
+                                Journal.add(this, if (first) "🔒 Zona privada creada" else "🔑 Contraseña de la zona privada cambiada")
+                                if (first && Store.private(this).isEmpty()) Store.save(this, withSamp(Profile.sampBored()))
+                                renderPrivate()
+                            }
+                        }.start()
+                    }
+                }
+            }
+        }
+        d.show()
+    }
+
+    private fun loginDialog() {
+        val wait = Lock.waitSec(this)
+        if (wait > 0) { Toast.makeText(this, "Demasiados intentos. Espera ${fmtInterval(wait)}.", Toast.LENGTH_LONG).show(); return }
+        val (box, up, _) = credBox(withRepeat = false)
+        val d = AlertDialog.Builder(this).setTitle("🔒 Zona privada").setView(box)
+            .setPositiveButton("Entrar", null).setNegativeButton("Cancelar", null)
+            .setNeutralButton("La olvidé") { _, _ -> forgotDialog() }.create()
+        d.setOnShowListener {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val u = up.first.text.toString(); val pw = up.second.text.toString()
+                d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                Thread {
+                    val ok = Lock.verify(this, u, pw)
+                    runOnUiThread {
+                        if (ok) { d.dismiss(); renderPrivate() }
+                        else {
+                            up.second.setText("")
+                            val w = Lock.waitSec(this)
+                            if (w > 0) { d.dismiss(); Toast.makeText(this, "Demasiados intentos. Espera ${fmtInterval(w)}.", Toast.LENGTH_LONG).show() }
+                            else { up.second.error = "Usuario o contraseña incorrectos"; d.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true }
+                        }
+                    }
+                }.start()
+            }
+        }
+        d.show()
+    }
+
+    private fun forgotDialog() {
+        AlertDialog.Builder(this).setTitle("¿Borrar la zona privada?")
+            .setMessage("No hay forma de recuperar la contraseña. Se borrarán el usuario, la contraseña y todos los perfiles privados. Después podrás crear una nueva.")
+            .setPositiveButton("Borrar todo") { _, _ ->
+                val running = ClickService.instance?.profile
+                if (running?.priv == true) ClickService.instance?.closeAll()
+                Lock.reset(this); Journal.add(this, "🗑 Zona privada borrada")
+                Toast.makeText(this, "Zona privada borrada", Toast.LENGTH_SHORT).show(); goHome()
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    /** Si SA-MP está instalado, lo deja elegido como juego del perfil. */
+    private fun withSamp(p: Profile): Profile {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        runCatching { packageManager.queryIntentActivities(launcher, 0) }.getOrDefault(emptyList())
+            .map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }
+            .firstOrNull { (label, pkg) ->
+                val l = label.lowercase(); val k = pkg.lowercase()
+                "sa-mp" in l || "samp" in l || "samp" in k || "san andreas" in l
+            }?.let { (label, pkg) -> p.gamePkg = pkg; p.gameLabel = label }
+        return p
+    }
+
+    private fun renderPrivate() {
+        if (!Lock.unlocked) { screen = Page.HOME; renderHome(); return }
+        screen = Page.PRIVATE
+        editing = null
+        val profiles = Store.private(this)
+        page {
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.gradient(android.graphics.Color.rgb(55, 71, 79), android.graphics.Color.rgb(38, 50, 56), dp(24).toFloat())
+                setPadding(dp(20), dp(18), dp(20), dp(18))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(Ui.text(context, "‹", 30f, Ui.WHITE).apply { setPadding(0, 0, dp(12), 0); setOnClickListener { Lock.lock(); screen = Page.HOME; renderHome() } })
+                    addView(Ui.text(context, "🔒 Zona privada", 24f, Ui.WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                addView(Ui.text(context, "Solo con tu usuario y contraseña. Se cierra sola si sales de la app más de 1 minuto.", 13.5f, Ui.WHITE_SOFT)
+                    .apply { setPadding(0, dp(6), 0, 0) })
+            })
+            gap(14)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(6), 0, dp(10))
+                addView(Ui.text(context, "Perfiles privados", 19f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(Ui.badge(context, "＋  Nuevo", Ui.ACCENT, Ui.ACCENT_BG).apply {
+                    textSize = 14f; setPadding(dp(14), dp(8), dp(14), dp(8))
+                    setOnClickListener { chooseTemplate() }
+                })
+            })
+            if (profiles.isEmpty()) addView(Ui.text(context, "No hay perfiles privados.", 15f, Ui.TEXT2).apply { setPadding(dp(4), 0, 0, dp(10)) })
+            profiles.forEach { addView(profileCard(it, false)) }
+            if (profiles.none { it.name == Profile.SAMP_BORED_NAME }) addView(Ui.secondaryButton(context, "＋  Agregar el perfil SA-MP \"Aburrida\"") {
+                Store.save(context, withSamp(Profile.sampBored())); renderPrivate()
+            })
+            gap(18)
+            addView(Ui.secondaryButton(context, "🔑  Cambiar usuario y contraseña") { createLockDialog(first = false) })
+            gap(8)
+            addView(Ui.secondaryButton(context, "🚪  Cerrar sesión") { Lock.lock(); screen = Page.HOME; renderHome() })
+            gap(8)
+            addView(Ui.text(context, "Los perfiles privados no aparecen en el inicio ni se incluyen al exportar.", 12.5f, Ui.TEXT2).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0)
+            })
+        }
     }
 
     // ---------------- Actualizaciones ----------------
@@ -397,7 +559,7 @@ class MainActivity : Activity() {
             .setItems(arrayOf("Editar", "Duplicar", "Eliminar")) { _, i ->
                 when (i) {
                     0 -> edit(p, false)
-                    1 -> { val c = p.copy(); c.id = java.util.UUID.randomUUID().toString(); c.name = "${p.name} (copia)"; Store.save(this, c); renderHome() }
+                    1 -> { val c = p.copy(); c.id = java.util.UUID.randomUUID().toString(); c.name = "${p.name} (copia)"; Store.save(this, c); render() }
                     2 -> confirmDelete(p)
                 }
             }.show()
@@ -409,7 +571,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Eliminar") { _, _ ->
                 Store.delete(this, p.id)
                 if (ClickService.instance?.profile?.id == p.id) ClickService.instance?.closeAll()
-                goHome()
+                render()
             }
             .setNegativeButton("Cancelar", null).show()
     }
@@ -430,14 +592,14 @@ class MainActivity : Activity() {
             addView(Ui.text(context, desc, 13.5f, Ui.TEXT2))
         }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(Ui.text(context, "›", 26f, Ui.TEXT2).apply { setPadding(dp(10), 0, 0, 0) })
-        setOnClickListener { edit(Profile.template(mode), true) }
+        setOnClickListener { edit(Profile.template(mode).also { it.priv = screen == Page.PRIVATE }, true) }
     }
 
     private fun chooseTemplate() {
         val t = templates()
         AlertDialog.Builder(this).setTitle("¿Qué quieres crear?")
             .setItems(t.map { "${it.first.emoji}  ${it.second}" }.toTypedArray()) { _, i ->
-                edit(Profile.template(t[i].first), true)
+                edit(Profile.template(t[i].first).also { it.priv = screen == Page.PRIVATE }, true)
             }.show()
     }
 
@@ -953,7 +1115,8 @@ class MainActivity : Activity() {
         addView(Ui.text(context, "${i + 1}", 14f, Ui.ACCENT, bold = true).apply { setPadding(0, 0, dp(10), 0) })
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(Ui.text(context, "⏳ espera ${fmtInterval(st.waitSec)}", 12.5f, Ui.TEXT2))
+            val after = if (i == 0) "de tocar Iniciar" else "del paso $i"
+            addView(Ui.text(context, "⏳ ${st.waitText()} después $after", 12.5f, Ui.TEXT2))
             addView(Ui.text(context, "${st.kind.emoji} ${st.label()}", 15f, bold = true))
         }, LinearLayout.LayoutParams(0, -2, 1f))
         fun icon(t: String, enabled: Boolean = true, on: () -> Unit) = Ui.text(context, t, 17f, if (enabled) Ui.TEXT else Ui.TEXT2).apply {
@@ -978,6 +1141,7 @@ class MainActivity : Activity() {
                 when (st.kind) {
                     StepKind.TAP -> { st.marker = p.newTapMarker(); st.ms = 0 }
                     StepKind.MOVE -> st.ms = 2000
+                    StepKind.CIRCLE -> st.ms = 8000
                     else -> {}
                 }
                 if (p.routine.isEmpty()) st.waitSec = 60
@@ -998,9 +1162,17 @@ class MainActivity : Activity() {
                 addView(Ui.text(context, unit, 14f, Ui.TEXT2).apply { setPadding(dp(4), 0, dp(14), 0) })
             }
         }
-        box.addView(sub(if (isNew && p.routine.isEmpty()) "Esperar antes de empezar" else "Esperar después del paso anterior"))
+        val idx = if (isNew) p.routine.size else p.routine.indexOf(st)
+        box.addView(sub("¿Cuándo?"))
+        box.addView(Ui.text(this, if (idx <= 0) "Cuánto esperar después de tocar ▶ Iniciar:" else "Cuánto esperar después de terminar el paso $idx:",
+            13.5f, Ui.TEXT2).apply { setPadding(0, 0, 0, dp(4)) })
         val wMin = num(st.waitSec / 60, "0"); val wSec = num(st.waitSec % 60, "0")
         box.addView(row(wMin to "min", wSec to "s"))
+        box.addView(Ui.text(this, "Al azar hasta (opcional, para que no sea predecible):", 13.5f, Ui.TEXT2).apply { setPadding(0, dp(8), 0, dp(4)) })
+        val xMin = num(if (st.randomWait) st.waitMaxSec / 60 else 0, "—"); val xSec = num(if (st.randomWait) st.waitMaxSec % 60 else 0, "—")
+        box.addView(row(xMin to "min", xSec to "s"))
+        box.addView(Ui.text(this, "Ej.: 30 min y al azar hasta 60 min → cada vez espera un tiempo distinto entre 30 y 60 minutos.",
+            12f, Ui.TEXT2).apply { setPadding(0, dp(4), 0, 0) })
 
         var text: EditText? = null
         var durSec: EditText? = null
@@ -1029,6 +1201,12 @@ class MainActivity : Activity() {
                 durSec = num(st.ms / 1000, "2"); box.addView(row(durSec to "segundos"))
                 box.addView(Ui.text(this, "Usa el círculo \"Joystick\" del juego.", 12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
             }
+            StepKind.CIRCLE -> {
+                box.addView(sub("Durante"))
+                durSec = num(st.ms / 1000, "8"); box.addView(row(durSec to "segundos"))
+                box.addView(Ui.text(this, "Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
+                    12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
+            }
             StepKind.TAP -> {
                 box.addView(Ui.text(this, "Toca el círculo \"${RStep.markerTitle(st.marker)}\". Lo colocas sobre el botón del juego al iniciar.", 13.5f, Ui.TEXT2)
                     .apply { setPadding(0, dp(10), 0, 0) })
@@ -1044,10 +1222,15 @@ class MainActivity : Activity() {
             .setPositiveButton(if (isNew) "Agregar" else "Listo") { _, _ ->
                 val w = (wMin.text.toString().toIntOrNull() ?: 0) * 60 + (wSec.text.toString().toIntOrNull() ?: 0)
                 st.waitSec = w.coerceIn(0, 24 * 3600)
+                val x = (xMin.text.toString().toIntOrNull() ?: 0) * 60 + (xSec.text.toString().toIntOrNull() ?: 0)
+                st.waitMaxSec = if (x > st.waitSec) x.coerceAtMost(24 * 3600) else 0
                 text?.let { st.text = it.text.toString().trim() }
                 durSec?.let {
                     val sec = it.text.toString().toIntOrNull() ?: 0
-                    st.ms = if (st.kind == StepKind.MOVE) sec.coerceIn(1, 120) * 1000 else sec.coerceIn(0, 60) * 1000
+                    st.ms = when (st.kind) {
+                        StepKind.MOVE, StepKind.CIRCLE -> sec.coerceIn(1, 120) * 1000
+                        else -> sec.coerceIn(0, 60) * 1000
+                    }
                 }
                 st.dir = dir
                 if (st.kind == StepKind.CHAT && st.text.isEmpty()) {

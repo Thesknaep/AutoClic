@@ -20,6 +20,7 @@ enum class Mode(val emoji: String, val title: String) {
 enum class StepKind(val emoji: String, val title: String) {
     CHAT("💬", "Escribir en el chat"),
     MOVE("🕹️", "Moverse"),
+    CIRCLE("🔄", "Caminar en círculos"),
     TAP("👆", "Tocar un botón"),
     REC("⏺️", "Reproducir grabación"),
 }
@@ -34,6 +35,7 @@ enum class StepKind(val emoji: String, val title: String) {
 class RStep(
     var kind: StepKind = StepKind.CHAT,
     var waitSec: Int = 300,
+    var waitMaxSec: Int = 0,          // si es mayor que waitSec, la espera es al azar entre ambos
     var text: String = "",
     var dir: Dir = Dir.LEFT,
     var ms: Int = 2000,
@@ -42,17 +44,21 @@ class RStep(
     fun label(): String = when (kind) {
         StepKind.CHAT -> "Escribir \"${text.ifBlank { "…" }}\""
         StepKind.MOVE -> "Moverse ${dir.arrow} ${fmtMs(ms)}"
+        StepKind.CIRCLE -> "Caminar en círculos ${fmtMs(ms)}"
         StepKind.TAP -> "Tocar \"${markerTitle(marker)}\"" + if (ms > 0) " (mantener ${fmtMs(ms)})" else ""
         StepKind.REC -> "Reproducir la grabación"
     }
 
-    fun toJson(): JSONObject = JSONObject().put("kind", kind.name).put("waitSec", waitSec).put("text", text)
+    val randomWait get() = waitMaxSec > waitSec
+    fun waitText() = if (randomWait) "${fmtInterval(waitSec)} a ${fmtInterval(waitMaxSec)} (al azar)" else fmtInterval(waitSec)
+
+    fun toJson(): JSONObject = JSONObject().put("kind", kind.name).put("waitSec", waitSec).put("waitMaxSec", waitMaxSec).put("text", text)
         .put("dir", dir.name).put("ms", ms).put("marker", marker)
 
     companion object {
         fun fromJson(o: JSONObject) = RStep(
             kind = runCatching { StepKind.valueOf(o.optString("kind")) }.getOrDefault(StepKind.CHAT),
-            waitSec = o.optInt("waitSec", 300), text = o.optString("text"),
+            waitSec = o.optInt("waitSec", 300), waitMaxSec = o.optInt("waitMaxSec", 0), text = o.optString("text"),
             dir = runCatching { Dir.valueOf(o.optString("dir")) }.getOrDefault(Dir.LEFT),
             ms = o.optInt("ms", 2000), marker = o.optString("marker"),
         )
@@ -122,6 +128,8 @@ class Profile(
     var takeControlMin: Int = 10,
     // Posición de los círculos por nombre: [x, y] de la ventana y [ancho, alto] de la pantalla al guardarla
     var markers: MutableMap<String, IntArray> = mutableMapOf(),
+    // Solo se ve en la zona privada (con usuario y contraseña)
+    var priv: Boolean = false,
 ) {
     val hasDcRef get() = dcScreens.isNotEmpty()
 
@@ -161,7 +169,7 @@ class Profile(
         }
         Mode.RECORDED -> emptyList()
         Mode.ROUTINE -> buildList {
-            if (routine.any { it.kind == StepKind.MOVE }) add("joy")
+            if (routine.any { it.kind == StepKind.MOVE || it.kind == StepKind.CIRCLE }) add("joy")
             if (routine.any { it.kind == StepKind.CHAT }) { add("chat"); if (needSend) add("send") }
             routine.filter { it.kind == StepKind.TAP && it.marker.isNotEmpty() }.map { it.marker }.distinct().forEach { add(it) }
         }
@@ -174,7 +182,7 @@ class Profile(
     }
 
     /** Duración de una vuelta completa de la rutina, en segundos (solo las esperas). */
-    fun routineLapSec() = routine.sumOf { it.waitSec }
+    fun routineLapSec() = routine.sumOf { if (it.randomWait) (it.waitSec + it.waitMaxSec) / 2 else it.waitSec }
 
     fun summary(): String {
         val what = when (mode) {
@@ -206,6 +214,7 @@ class Profile(
         put("gAnchor", gAnchor); put("anchorDir", anchorDir.name); put("anchorMs", anchorMs)
         put("joySizeDp", joySizeDp)
         put("recording", groupsToJson(recording))
+        put("priv", priv)
         put("routine", JSONArray().also { a -> routine.forEach { a.put(it.toJson()) } })
         put("routineLoops", routineLoops); put("routineMaxMin", routineMaxMin)
         put("gamePkg", gamePkg); put("gameLabel", gameLabel); put("reopen", reopen)
@@ -249,6 +258,7 @@ class Profile(
                     (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { RStep.fromJson(it) } }.toMutableList()
                 },
                 routineLoops = o.optInt("routineLoops", 0),
+                priv = o.optBoolean("priv", false),
                 routineMaxMin = o.optInt("routineMaxMin", 0),
                 gamePkg = o.optString("gamePkg", ""),
                 gameLabel = o.optString("gameLabel", ""),
@@ -309,6 +319,22 @@ class Profile(
         }
 
         /** Plantillas para crear perfiles nuevos. */
+        const val SAMP_BORED_NAME = "SA-MP · Aburrida"
+
+        /**
+         * Perfil privado de SA-MP: cada 30 a 60 minutos (al azar) camina en círculos unos segundos
+         * y escribe en el chat "estoy aburrida, no sé qué hacer". Se repite sin fin.
+         */
+        fun sampBored() = Profile(
+            name = SAMP_BORED_NAME, mode = Mode.ROUTINE, priv = true,
+            routine = mutableListOf(
+                RStep(kind = StepKind.CIRCLE, waitSec = 30 * 60, waitMaxSec = 60 * 60, ms = 8000),
+                RStep(kind = StepKind.CHAT, waitSec = 2, waitMaxSec = 6, text = "estoy aburrida, no sé qué hacer"),
+            ),
+            routineLoops = 0, routineMaxMin = 0,
+            reopen = true, reopenAfterMin = 3,
+        )
+
         fun template(mode: Mode): Profile = when (mode) {
             Mode.GUARD -> Profile(name = "Anti-AFK", mode = Mode.GUARD, intervalSec = 180, jitterPct = 35)
             Mode.SWIPE -> Profile(name = "Deslizar", mode = Mode.SWIPE, intervalSec = 30, swipeDir = Dir.UP)
@@ -375,7 +401,13 @@ fun fmtInterval(sec: Int): String = when {
 object Store {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("autoclic2", Context.MODE_PRIVATE)
 
-    fun all(ctx: Context): MutableList<Profile> {
+    /** Perfiles para mostrar: los privados solo con [includePrivate] (zona privada abierta). */
+    fun all(ctx: Context, includePrivate: Boolean = false): MutableList<Profile> =
+        raw(ctx).filter { includePrivate || !it.priv }.toMutableList()
+
+    fun private(ctx: Context): List<Profile> = raw(ctx).filter { it.priv }
+
+    private fun raw(ctx: Context): MutableList<Profile> {
         val raw = prefs(ctx).getString("profiles", "[]")
         return runCatching {
             val a = JSONArray(raw)
@@ -388,16 +420,16 @@ object Store {
         prefs(ctx).edit().putString("profiles", a.toString()).apply()
     }
 
-    fun get(ctx: Context, id: String) = all(ctx).firstOrNull { it.id == id }
+    fun get(ctx: Context, id: String) = raw(ctx).firstOrNull { it.id == id }
 
     fun save(ctx: Context, p: Profile) {
-        val list = all(ctx)
+        val list = raw(ctx)
         val i = list.indexOfFirst { it.id == p.id }
         if (i >= 0) list[i] = p else list.add(p)
         saveAll(ctx, list)
     }
 
-    fun delete(ctx: Context, id: String) = saveAll(ctx, all(ctx).filter { it.id != id })
+    fun delete(ctx: Context, id: String) = saveAll(ctx, raw(ctx).filter { it.id != id })
 
     /** Archivo para pasar perfiles a otro teléfono (incluye círculos, grabaciones y pantallas marcadas). */
     fun exportJson(list: List<Profile>): String = JSONObject()
@@ -409,7 +441,7 @@ object Store {
         val o = JSONObject(text)
         if (o.optString("app") != "AutoClic") return emptyList()
         val a = o.optJSONArray("profiles") ?: return emptyList()
-        return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { runCatching { Profile.fromJson(it) }.getOrNull() } }
+        return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { runCatching { Profile.fromJson(it).also { p -> p.priv = false } }.getOrNull() } }
     }
 
     // Actualizaciones
