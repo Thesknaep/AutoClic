@@ -62,7 +62,11 @@ class MarkerView(ctx: Context, private val label: String, private val color: Int
             "btn" -> "Botón" to Color.rgb(67, 160, 71)
             "chat" -> "Chat" to Color.rgb(0, 137, 123)
             "send" -> "Enviar" to Color.rgb(0, 105, 92)
-            else -> name to Color.GRAY
+            else -> if (name.startsWith("tap")) {
+                val n = name.removePrefix("tap").toIntOrNull() ?: 1
+                val palette = intArrayOf(Color.rgb(67, 160, 71), Color.rgb(216, 27, 96), Color.rgb(57, 73, 171), Color.rgb(109, 76, 65), Color.rgb(0, 151, 167))
+                "Botón $n" to palette[(n - 1).mod(palette.size)]
+            } else name to Color.GRAY
         }
 
         /** Posición inicial (fracción del ancho y alto) pensada para juegos en horizontal. */
@@ -73,7 +77,11 @@ class MarkerView(ctx: Context, private val label: String, private val color: Int
             "chat" -> 0.06f to 0.35f
             "send" -> 0.9f to 0.45f
             "p2" -> 0.5f to 0.3f
-            else -> 0.5f to 0.55f
+            else -> if (name.startsWith("tap")) {
+                // Botones de la rutina: en fila a la derecha, uno debajo del otro.
+                val n = (name.removePrefix("tap").toIntOrNull() ?: 1) - 1
+                (0.78f - 0.1f * (n / 5)) to (0.25f + 0.13f * (n % 5))
+            } else 0.5f to 0.55f
         }
     }
 }

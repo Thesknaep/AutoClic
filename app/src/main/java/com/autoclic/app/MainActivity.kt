@@ -639,14 +639,15 @@ class MainActivity : Activity() {
                     addView(LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         row.forEach { m -> addView(modeTile(p, m), LinearLayout.LayoutParams(0, dp(80), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }) }
+                        repeat(3 - row.size) { addView(View(context), LinearLayout.LayoutParams(0, dp(80), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }) }
                     })
                 }
                 gap(8)
                 modeSection(this, p)
             })
 
-            // ② Cada cuánto
-            addView(Ui.card(context).apply {
+            // ② Cada cuánto (la rutina usa la espera de cada paso)
+            if (p.mode != Mode.ROUTINE) addView(Ui.card(context).apply {
                 addView(Ui.stepTitle(context, 2, "¿Cada cuánto?"))
                 val presets = listOf(30, 60, 180, 300, 600, 1800, 3600)
                 val chips = presets.map { s -> Ui.chip(context, fmtInterval(s), p.intervalSec == s) { p.intervalSec = s; rerender() } } +
@@ -751,6 +752,7 @@ class MainActivity : Activity() {
                     box.addView(Ui.text(this, "⚠ Activa al menos una acción.", 14f, Ui.RED, bold = true))
                 }
             }
+            Mode.ROUTINE -> routineSection(box, p)
             Mode.RECORDED -> {
                 val n = p.recording.size
                 box.addView(info(if (n == 0) "Aún no grabas nada." else "✓ Tienes $n pasos grabados."))
@@ -916,6 +918,156 @@ class MainActivity : Activity() {
             12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
     }
 
+    // ---------------- Rutina ----------------
+
+    private fun routineSection(box: LinearLayout, p: Profile) {
+        box.addView(info("Una lista de pasos en orden. Cada paso espera el tiempo que elijas y luego hace su acción. Al terminar el último, vuelve a empezar."))
+        p.routine.forEachIndexed { i, st -> box.addView(stepRow(p, i, st)) }
+        if (p.routine.isEmpty()) box.addView(Ui.text(this, "Aún no hay pasos.", 14f, Ui.ORANGE, bold = true).apply { setPadding(0, dp(4), 0, dp(8)) })
+        box.addView(Ui.secondaryButton(this, "＋  Agregar paso") { addStep(p) })
+
+        if (p.routine.any { it.kind == StepKind.CHAT })
+            box.addView(switchRow("Tocar un botón Enviar", "Actívalo si el mensaje no se envía solo", p.needSend) { p.needSend = it; rerender() })
+
+        box.addView(sub("Repetir la rutina"))
+        box.addView(Ui.chipRow(this, listOf(1, 3, 10, 0).map { n ->
+            Ui.chip(this, if (n == 0) "Sin fin ∞" else "$n ${if (n == 1) "vez" else "veces"}", p.routineLoops == n) { p.routineLoops = n; rerender() }
+        }))
+        box.addView(sub("Detener después de"))
+        val limits = listOf(0, 60, 180, 480)
+        box.addView(Ui.chipRow(this, limits.map { mn ->
+            Ui.chip(this, if (mn == 0) "Sin límite" else fmtInterval(mn * 60), p.routineMaxMin == mn) { p.routineMaxMin = mn; rerender() }
+        } + Ui.chip(this, if (p.routineMaxMin in limits) "Otro…" else "✎ ${fmtInterval(p.routineMaxMin * 60)}", p.routineMaxMin !in limits) {
+            numberDialog("Detener después de (minutos)", p.routineMaxMin) { p.routineMaxMin = it; rerender() }
+        }))
+        if (p.routine.isNotEmpty()) box.addView(Ui.text(this,
+            "Una vuelta dura unos ${fmtInterval(p.routineLapSec())}. Lo que ocurra primero (vueltas o tiempo) la detiene. Mientras espera sigue revisando desconexiones.",
+            12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
+    }
+
+    private fun stepRow(p: Profile, i: Int, st: RStep) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = Ui.rounded(Ui.BG, dp(14).toFloat())
+        setPadding(dp(10), dp(8), dp(4), dp(8))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+        addView(Ui.text(context, "${i + 1}", 14f, Ui.ACCENT, bold = true).apply { setPadding(0, 0, dp(10), 0) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(context, "⏳ espera ${fmtInterval(st.waitSec)}", 12.5f, Ui.TEXT2))
+            addView(Ui.text(context, "${st.kind.emoji} ${st.label()}", 15f, bold = true))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        fun icon(t: String, enabled: Boolean = true, on: () -> Unit) = Ui.text(context, t, 17f, if (enabled) Ui.TEXT else Ui.TEXT2).apply {
+            setPadding(dp(7), dp(6), dp(7), dp(6)); alpha = if (enabled) 1f else 0.3f
+            if (enabled) setOnClickListener { on() }
+        }
+        addView(icon("↑", i > 0) { p.routine.add(i - 1, p.routine.removeAt(i)); rerender() })
+        addView(icon("↓", i < p.routine.size - 1) { p.routine.add(i + 1, p.routine.removeAt(i)); rerender() })
+        addView(icon("🗑") {
+            AlertDialog.Builder(this@MainActivity).setTitle("¿Borrar el paso ${i + 1}?")
+                .setPositiveButton("Borrar") { _, _ -> p.routine.removeAt(i); rerender() }
+                .setNegativeButton("Cancelar", null).show()
+        })
+        setOnClickListener { editStep(p, st, isNew = false) }
+    }
+
+    private fun addStep(p: Profile) {
+        val kinds = StepKind.entries
+        AlertDialog.Builder(this).setTitle("¿Qué hace este paso?")
+            .setItems(kinds.map { "${it.emoji}  ${it.title}" }.toTypedArray()) { _, i ->
+                val st = RStep(kind = kinds[i])
+                when (st.kind) {
+                    StepKind.TAP -> { st.marker = p.newTapMarker(); st.ms = 0 }
+                    StepKind.MOVE -> st.ms = 2000
+                    else -> {}
+                }
+                if (p.routine.isEmpty()) st.waitSec = 60
+                editStep(p, st, isNew = true)
+            }.show()
+    }
+
+    private fun editStep(p: Profile, st: RStep, isNew: Boolean) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(6), dp(22), 0) }
+        fun num(v: Int, hint: String) = EditText(this).apply {
+            setText(if (v == 0) "" else v.toString()); this.hint = hint
+            inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(); textSize = 16f
+        }
+        fun row(vararg pairs: Pair<View, String>) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            pairs.forEach { (v, unit) ->
+                addView(v, LinearLayout.LayoutParams(dp(70), -2))
+                addView(Ui.text(context, unit, 14f, Ui.TEXT2).apply { setPadding(dp(4), 0, dp(14), 0) })
+            }
+        }
+        box.addView(sub(if (isNew && p.routine.isEmpty()) "Esperar antes de empezar" else "Esperar después del paso anterior"))
+        val wMin = num(st.waitSec / 60, "0"); val wSec = num(st.waitSec % 60, "0")
+        box.addView(row(wMin to "min", wSec to "s"))
+
+        var text: EditText? = null
+        var durSec: EditText? = null
+        var dir = st.dir
+        when (st.kind) {
+            StepKind.CHAT -> {
+                box.addView(sub("Qué escribir"))
+                text = EditText(this).apply { setText(st.text); hint = "Ej.: /anim 3  o  tu código"; setSingleLine(); textSize = 16f }
+                box.addView(text)
+                box.addView(Ui.text(this, "Toca el círculo \"Chat\" para abrirlo, escribe y envía. En SA-MP el chat se cierra solo al enviar.", 12.5f, Ui.TEXT2)
+                    .apply { setPadding(0, dp(6), 0, 0) })
+            }
+            StepKind.MOVE -> {
+                box.addView(sub("Hacia dónde"))
+                val dirs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                fun drawDirs() {
+                    dirs.removeAllViews()
+                    listOf(Dir.LEFT, Dir.UP, Dir.DOWN, Dir.RIGHT).forEach { d ->
+                        dirs.addView(Ui.chip(this, d.arrow, d == dir) { dir = d; drawDirs() }.apply {
+                            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+                        })
+                    }
+                }
+                drawDirs(); box.addView(dirs)
+                box.addView(sub("Durante"))
+                durSec = num(st.ms / 1000, "2"); box.addView(row(durSec to "segundos"))
+                box.addView(Ui.text(this, "Usa el círculo \"Joystick\" del juego.", 12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
+            }
+            StepKind.TAP -> {
+                box.addView(Ui.text(this, "Toca el círculo \"${RStep.markerTitle(st.marker)}\". Lo colocas sobre el botón del juego al iniciar.", 13.5f, Ui.TEXT2)
+                    .apply { setPadding(0, dp(10), 0, 0) })
+                box.addView(sub("Mantener presionado (0 = toque normal)"))
+                durSec = num(st.ms / 1000, "0"); box.addView(row(durSec to "segundos"))
+            }
+            StepKind.REC -> box.addView(Ui.text(this,
+                "Reproduce la grabación de este perfil (⏺ Grabar en el panel). Sirve para animaciones o combinaciones de botones.",
+                13.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
+        }
+
+        AlertDialog.Builder(this).setTitle("${st.kind.emoji} ${st.kind.title}").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton(if (isNew) "Agregar" else "Listo") { _, _ ->
+                val w = (wMin.text.toString().toIntOrNull() ?: 0) * 60 + (wSec.text.toString().toIntOrNull() ?: 0)
+                st.waitSec = w.coerceIn(0, 24 * 3600)
+                text?.let { st.text = it.text.toString().trim() }
+                durSec?.let {
+                    val sec = it.text.toString().toIntOrNull() ?: 0
+                    st.ms = if (st.kind == StepKind.MOVE) sec.coerceIn(1, 120) * 1000 else sec.coerceIn(0, 60) * 1000
+                }
+                st.dir = dir
+                if (st.kind == StepKind.CHAT && st.text.isEmpty()) {
+                    Toast.makeText(this, "Escribe qué mandar al chat", Toast.LENGTH_SHORT).show(); return@setPositiveButton
+                }
+                if (isNew) p.routine.add(st)
+                rerender()
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun numberDialog(title: String, value: Int, onSet: (Int) -> Unit) {
+        val f = EditText(this).apply {
+            setText(value.toString()); inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine()
+        }
+        AlertDialog.Builder(this).setTitle(title)
+            .setView(FrameLayout(this).apply { setPadding(dp(22), dp(8), dp(22), 0); addView(f) })
+            .setPositiveButton("Listo") { _, _ -> onSet((f.text.toString().toIntOrNull() ?: 0).coerceIn(0, 7 * 24 * 60)) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
     private fun moreOptions(box: LinearLayout, p: Profile) {
         box.gap(8)
         box.addView(switchRow("Mantener la pantalla encendida", "Con la pantalla apagada no se puede tocar", p.keepScreenOn) { p.keepScreenOn = it; rerender() })
@@ -934,6 +1086,7 @@ class MainActivity : Activity() {
                 Ui.chip(this, l, p.offsetPx == v) { p.offsetPx = v; rerender() }
             }))
         }
+        if (p.mode == Mode.ROUTINE) return
         box.addView(sub("Detener después de (0 = nunca)"))
         repeatsField = EditText(this).apply {
             setText(p.maxRepeats.toString()); inputType = InputType.TYPE_CLASS_NUMBER; textSize = 16f

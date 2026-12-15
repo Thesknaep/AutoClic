@@ -1,4 +1,4 @@
-# AutoClic 2.5
+# AutoClic 2.6
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -37,6 +37,11 @@ Requiere **Android 8.0 o superior**.
 - **Cuida el teléfono**: pausa si la batería pasa de 45 °C y avisa si queda poca batería
   sin cargador o si la pantalla quedó bloqueada.
 - **🧪 Probar todo**: en el panel, hace cada acción una vez y te dice cuál funcionó.
+- **📋 Rutina** (nuevo en 2.6): una lista de pasos en orden, cada uno con su espera. Ej.:
+  esperar 5 min → escribir un código en el chat; esperar 30 min → moverse ← 3 s; esperar
+  5 min → `/anim 3`. Pasos: 💬 escribir en el chat, 🕹️ moverse, 👆 tocar un botón (o
+  mantenerlo) y ⏺️ reproducir una grabación. Se repite 1, 3, 10 veces o sin fin, con un tiempo
+  límite opcional. Mientras espera sigue revisando desconexiones y reconecta.
 - **Actualizaciones** (nuevo en 2.5): revisa GitHub cada 12 horas y al abrir la app. Si hay
   versión nueva, te avisa y con "Actualizar" la descarga, comprueba que esté firmada con la
   misma llave y la instala (Android puede pedir que confirmes). En ⚙️ → Actualizaciones puedes
@@ -61,7 +66,7 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.5.apk`
+   `adb install -r AutoClic-v2.6.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
 

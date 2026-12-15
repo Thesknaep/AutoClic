@@ -58,6 +58,9 @@ class ClickService : AccessibilityService() {
     private var state = State.SETUP
     private var nextAt = 0L
     private var count = 0
+    // Rutina: paso que toca ahora y cuándo empezó.
+    private var routineIdx = 0
+    private var routineStart = 0L
     private var outsideSince = 0L
     private var controlUntil = 0L
     private var cycleGen = 0
@@ -200,6 +203,12 @@ class ClickService : AccessibilityService() {
         if (p.mode == Mode.RECORDED && p.recording.isEmpty()) {
             toast("Primero graba tus toques con ⏺ Grabar"); return
         }
+        if (p.mode == Mode.ROUTINE) {
+            if (p.routine.isEmpty()) { toast("La rutina no tiene pasos: agrégalos en la app"); return }
+            if (p.routine.any { it.kind == StepKind.REC } && p.recording.isEmpty()) {
+                toast("Un paso reproduce la grabación: primero toca ⏺ Grabar"); return
+            }
+        }
         // Guarda el centro de cada círculo antes de esconderlos.
         centers.clear()
         markers.forEach { (name, pair) -> centers[name] = pair.first.centerOnScreen() }
@@ -216,6 +225,10 @@ class ClickService : AccessibilityService() {
         if (p.dcOn && !p.hasDcRef) toast("Detección de desconexión: falta marcar la pantalla (📸)")
         state = State.WAITING
         nextAt = now() + if (p.firstNow) 1500L else nextDelay(p)
+        if (p.mode == Mode.ROUTINE) {
+            routineIdx = 0; routineStart = now()
+            nextAt = now() + if (p.firstNow) 1500L else stepWait(p.routine[0])
+        }
         buildPanel()
         applyScreenFlags()
         handler.removeCallbacks(tick); handler.post(tick)
@@ -322,6 +335,14 @@ class ClickService : AccessibilityService() {
 
             if (t >= healthNextAt) { healthNextAt = t + 30_000; checkHealth(p, screenOn) }
 
+            // Rutina con tiempo límite.
+            if (p.mode == Mode.ROUTINE && p.routineMaxMin > 0 && state == State.WAITING &&
+                t - routineStart >= p.routineMaxMin * 60_000L) {
+                Journal.add(this@ClickService, "✓ Rutina terminada: pasaron ${fmtInterval(p.routineMaxMin * 60)}")
+                Alerts.notify(this@ClickService, "AutoClic: rutina terminada", "Se cumplió el tiempo que elegiste para \"${p.name}\".")
+                stopToSetup(); toast("Rutina terminada: se cumplió el tiempo"); return
+            }
+
             // Revisar cada cierto tiempo si el servidor te desconectó.
             if (state == State.WAITING && screenOn && dcRefs.isNotEmpty() && !dcBusy && t >= dcNextAt) {
                 dcNextAt = t + p.dcEverySec * 1000L
@@ -338,7 +359,54 @@ class ClickService : AccessibilityService() {
         }
     }
 
+    private fun stepWait(s: RStep) = (s.waitSec * 1000L).coerceAtLeast(800L)
+
+    /** Rutina: hace el paso que toca, pasa al siguiente y programa su espera. */
+    private fun runRoutineStep(p: Profile) {
+        if (p.routine.isEmpty()) { stopToSetup(); return }
+        if (routineIdx !in p.routine.indices) routineIdx = 0
+        val step = p.routine[routineIdx]
+        state = State.ACTING
+        updateStatus()
+        val g = ++cycleGen
+        runItems(stepItems(p, step), 0, g) {
+            if (g != cycleGen) return@runItems
+            routineIdx++
+            if (routineIdx >= p.routine.size) {
+                routineIdx = 0; count++
+                Journal.add(this, "📋 Vuelta $count de la rutina completa")
+                if (p.routineLoops in 1..count) {
+                    Journal.add(this, "✓ Rutina terminada: $count vueltas")
+                    Alerts.notify(this, "AutoClic: rutina terminada", "Completó $count vueltas de \"${p.name}\".")
+                    stopToSetup(); toast("Rutina terminada: $count vueltas"); return@runItems
+                }
+            }
+            state = State.WAITING
+            nextAt = now() + stepWait(p.routine[routineIdx])
+            updateStatus()
+        }
+    }
+
+    private fun stepItems(p: Profile, s: RStep): List<Item> = when (s.kind) {
+        StepKind.CHAT -> if (s.text.isBlank()) emptyList() else if (m("chat") == null) {
+            issue("Falta el círculo 'Chat'"); emptyList()
+        } else listOf(Item.Cmd(s.text.trim()), Item.Wait(800))
+        StepKind.MOVE -> {
+            val joy = m("joy")
+            if (joy == null || s.dir == Dir.CUSTOM) emptyList() else {
+                val r = dp(p.joySizeDp).toFloat()
+                val to = PointF(joy.x + s.dir.dx * r, joy.y + s.dir.dy * r)
+                listOf(Item.Gest(listOf(G.group(0, G.hold(joy, to, s.ms.toLong().coerceAtLeast(200L))))))
+            }
+        }
+        StepKind.TAP -> m(s.marker)?.let { pt ->
+            listOf(Item.Gest(listOf(G.group(0, G.tap(pt, 0, if (s.ms > 0) s.ms.toLong() else 60L)))))
+        } ?: emptyList()
+        StepKind.REC -> listOf(Item.Gest(p.recording))
+    }
+
     private fun runCycle(p: Profile) {
+        if (p.mode == Mode.ROUTINE) { runRoutineStep(p); return }
         state = State.ACTING
         val g = ++cycleGen
         runItems(buildCycle(p), 0, g) {
@@ -381,6 +449,7 @@ class ClickService : AccessibilityService() {
                 }
             }
             Mode.RECORDED -> listOf(Item.Gest(p.recording.map { it.shifted(off.x, off.y) }))
+            Mode.ROUTINE -> p.routine.flatMap { stepItems(p, it) + Item.Wait(1000) }
             Mode.GUARD -> buildGuard(p)
         }
     }
@@ -596,6 +665,10 @@ class ClickService : AccessibilityService() {
             guardActions(p).forEach { (name, make) -> tests += name to make() }
             if (p.gCommands && p.commandList.isNotEmpty() && m("chat") != null) tests += "Comando" to listOf(Item.Cmd(p.commandList.first()))
             if (p.gAnchor && m("joy") != null) anchorItems(p)?.let { tests += "Esquina" to it }
+        } else if (p.mode == Mode.ROUTINE) {
+            p.routine.forEachIndexed { i, st ->
+                if (st.kind != StepKind.REC || p.recording.isNotEmpty()) tests += "Paso ${i + 1} (${st.kind.title})" to stepItems(p, st)
+            }
         } else if (p.mode != Mode.RECORDED || p.recording.isNotEmpty()) {
             tests += p.mode.title to buildCycle(p)
         }
@@ -859,7 +932,8 @@ class ClickService : AccessibilityService() {
             // Pasos numerados: qué falta hacer antes de iniciar.
             val steps = mutableListOf<String>()
             if (markers.isNotEmpty()) steps += "Arrastra cada círculo sobre su botón del juego"
-            if (p.mode == Mode.RECORDED && p.recording.isEmpty()) steps += "Toca ⏺ Grabar y haz tus toques"
+            val needsRec = p.mode == Mode.RECORDED || (p.mode == Mode.ROUTINE && p.routine.any { it.kind == StepKind.REC })
+            if (needsRec && p.recording.isEmpty()) steps += "Toca ⏺ Grabar y haz tus toques"
             if (p.gamePkg.isNotEmpty() && (p.reopen || p.dcOn) && p.reconnect.isEmpty()) steps += "Graba cómo reconectar (🔁)"
             if (p.dcOn && !p.hasDcRef) steps += "Cuando salga la pantalla de desconexión, toca 📸"
             steps += "Toca ▶ Iniciar"
@@ -877,7 +951,7 @@ class ClickService : AccessibilityService() {
 
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(Ui.pillButton(this, "▶  Iniciar", Ui.GREEN) { start() })
-            if (p.mode == Mode.RECORDED) {
+            if (needsRec) {
                 val label = if (p.recording.isEmpty()) "⏺  Grabar" else "⏺  Regrabar"
                 row.addView(Ui.pillButton(this, label, Ui.PANEL_BTN) { openRecorder(false) })
             }
@@ -914,7 +988,10 @@ class ClickService : AccessibilityService() {
         val t = now()
         val rc = if (reconnects > 0) "  🔁$reconnects" else ""
         val text = when (state) {
-            State.WAITING -> "${clock(nextAt - t)} · $count" + (if (p.maxRepeats > 0) "/${p.maxRepeats}" else "") + rc
+            State.WAITING -> if (p.mode == Mode.ROUTINE && p.routine.isNotEmpty())
+                "Paso ${routineIdx + 1}/${p.routine.size} en ${clock(nextAt - t)} · vuelta ${count + 1}" +
+                    (if (p.routineLoops > 0) "/${p.routineLoops}" else "") + rc
+            else "${clock(nextAt - t)} · $count" + (if (p.maxRepeats > 0) "/${p.maxRepeats}" else "") + rc
             State.ACTING -> "Actuando… · $count$rc"
             State.OUTSIDE -> {
                 val left = p.reopenAfterMin * 60_000L - (t - outsideSince)

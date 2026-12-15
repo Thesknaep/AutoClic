@@ -13,7 +13,54 @@ enum class Mode(val emoji: String, val title: String) {
     SWIPE("↕️", "Deslizar"),
     GUARD("🛡️", "Anti-AFK"),
     RECORDED("⏺️", "Grabación"),
+    ROUTINE("📋", "Rutina"),
 }
+
+/** Tipos de paso de una rutina. */
+enum class StepKind(val emoji: String, val title: String) {
+    CHAT("💬", "Escribir en el chat"),
+    MOVE("🕹️", "Moverse"),
+    TAP("👆", "Tocar un botón"),
+    REC("⏺️", "Reproducir grabación"),
+}
+
+/**
+ * Un paso de la rutina: espera [waitSec] y luego hace la acción.
+ * - CHAT: abre el chat, escribe [text] y lo envía (el chat se cierra al enviar).
+ * - MOVE: mantiene el joystick hacia [dir] durante [ms].
+ * - TAP: toca el círculo [marker] ("tap1", "tap2"…); si [ms] > 0 lo mantiene presionado.
+ * - REC: reproduce la grabación del perfil (⏺ Grabar), útil para animaciones.
+ */
+class RStep(
+    var kind: StepKind = StepKind.CHAT,
+    var waitSec: Int = 300,
+    var text: String = "",
+    var dir: Dir = Dir.LEFT,
+    var ms: Int = 2000,
+    var marker: String = "",
+) {
+    fun label(): String = when (kind) {
+        StepKind.CHAT -> "Escribir \"${text.ifBlank { "…" }}\""
+        StepKind.MOVE -> "Moverse ${dir.arrow} ${fmtMs(ms)}"
+        StepKind.TAP -> "Tocar \"${markerTitle(marker)}\"" + if (ms > 0) " (mantener ${fmtMs(ms)})" else ""
+        StepKind.REC -> "Reproducir la grabación"
+    }
+
+    fun toJson(): JSONObject = JSONObject().put("kind", kind.name).put("waitSec", waitSec).put("text", text)
+        .put("dir", dir.name).put("ms", ms).put("marker", marker)
+
+    companion object {
+        fun fromJson(o: JSONObject) = RStep(
+            kind = runCatching { StepKind.valueOf(o.optString("kind")) }.getOrDefault(StepKind.CHAT),
+            waitSec = o.optInt("waitSec", 300), text = o.optString("text"),
+            dir = runCatching { Dir.valueOf(o.optString("dir")) }.getOrDefault(Dir.LEFT),
+            ms = o.optInt("ms", 2000), marker = o.optString("marker"),
+        )
+        fun markerTitle(m: String) = if (m.startsWith("tap")) "Botón ${m.removePrefix("tap")}" else m
+    }
+}
+
+fun fmtMs(ms: Int) = if (ms % 1000 == 0) "${ms / 1000} s" else "%.1f s".format(ms / 1000f)
 
 /** Dirección (deslizar, joystick, esquina). */
 enum class Dir(val arrow: String, val dx: Float, val dy: Float) {
@@ -48,6 +95,10 @@ class Profile(
     var joySizeDp: Int = 60,
     // Grabación
     var recording: List<Group> = emptyList(),
+    // Rutina: pasos en orden; se repite routineLoops veces (0 = sin fin) o hasta routineMaxMin minutos (0 = sin límite)
+    var routine: MutableList<RStep> = mutableListOf(),
+    var routineLoops: Int = 0,
+    var routineMaxMin: Int = 0,
     // Juego
     var gamePkg: String = "",
     var gameLabel: String = "",
@@ -109,14 +160,34 @@ class Profile(
             if (gCommands) { add("chat"); if (needSend) add("send") }
         }
         Mode.RECORDED -> emptyList()
+        Mode.ROUTINE -> buildList {
+            if (routine.any { it.kind == StepKind.MOVE }) add("joy")
+            if (routine.any { it.kind == StepKind.CHAT }) { add("chat"); if (needSend) add("send") }
+            routine.filter { it.kind == StepKind.TAP && it.marker.isNotEmpty() }.map { it.marker }.distinct().forEach { add(it) }
+        }
     }
+
+    /** Nombre libre para el círculo de un paso "Tocar un botón". */
+    fun newTapMarker(): String {
+        val used = routine.mapNotNull { it.marker.removePrefix("tap").toIntOrNull() }
+        return "tap${(used.maxOrNull() ?: 0) + 1}"
+    }
+
+    /** Duración de una vuelta completa de la rutina, en segundos (solo las esperas). */
+    fun routineLapSec() = routine.sumOf { it.waitSec }
 
     fun summary(): String {
         val what = when (mode) {
             Mode.GUARD -> "Anti-AFK"
             Mode.SWIPE -> "Deslizar ${swipeDir.arrow}"
             Mode.RECORDED -> "Grabación (${recording.size} pasos)"
+            Mode.ROUTINE -> "Rutina (${routine.size} pasos)"
             else -> mode.title
+        }
+        if (mode == Mode.ROUTINE) {
+            val game = if (gamePkg.isNotEmpty()) " · $gameLabel" else ""
+            val loops = if (routineLoops == 0) "sin fin" else "${routineLoops}×"
+            return "$what · vuelta ${fmtInterval(routineLapSec())} · $loops$game"
         }
         val game = if (gamePkg.isNotEmpty()) " · $gameLabel" else ""
         val sched = if (schedOn) " · ${hhmm(schedFrom)}–${hhmm(schedTo)}" else ""
@@ -135,6 +206,8 @@ class Profile(
         put("gAnchor", gAnchor); put("anchorDir", anchorDir.name); put("anchorMs", anchorMs)
         put("joySizeDp", joySizeDp)
         put("recording", groupsToJson(recording))
+        put("routine", JSONArray().also { a -> routine.forEach { a.put(it.toJson()) } })
+        put("routineLoops", routineLoops); put("routineMaxMin", routineMaxMin)
         put("gamePkg", gamePkg); put("gameLabel", gameLabel); put("reopen", reopen)
         put("reopenAfterMin", reopenAfterMin); put("reconnectWaitSec", reconnectWaitSec)
         put("reconnect", groupsToJson(reconnect))
@@ -172,6 +245,11 @@ class Profile(
                 anchorMs = o.optInt("anchorMs", d.anchorMs),
                 joySizeDp = o.optInt("joySizeDp", d.joySizeDp),
                 recording = groupsFromJson(o.optJSONArray("recording")),
+                routine = (o.optJSONArray("routine") ?: JSONArray()).let { a ->
+                    (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { RStep.fromJson(it) } }.toMutableList()
+                },
+                routineLoops = o.optInt("routineLoops", 0),
+                routineMaxMin = o.optInt("routineMaxMin", 0),
                 gamePkg = o.optString("gamePkg", ""),
                 gameLabel = o.optString("gameLabel", ""),
                 reopen = o.optBoolean("reopen", d.reopen),
