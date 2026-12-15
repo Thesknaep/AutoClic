@@ -11,32 +11,59 @@ import android.widget.TextView
 
 /** Colores y piezas de interfaz reutilizables (sin librerías externas). */
 object Ui {
-    val BG = Color.rgb(243, 244, 248)
-    val CARD = Color.WHITE
-    val TEXT = Color.rgb(22, 24, 29)
-    val TEXT2 = Color.rgb(104, 110, 124)
-    val LINE = Color.rgb(228, 231, 237)
-    val ACCENT = Color.rgb(59, 91, 219)
-    val ACCENT_DARK = Color.rgb(40, 62, 170)
-    val ACCENT_BG = Color.rgb(234, 239, 253)
+    // Colores de la pantalla (cambian con el modo oscuro). El panel del juego siempre es oscuro.
+    var dark = false
+        private set
+    var BG = 0; var CARD = 0; var TEXT = 0; var TEXT2 = 0; var LINE = 0
+    var ACCENT = 0; var ACCENT_DARK = 0; var ACCENT_BG = 0
+    var GREEN = 0; var GREEN_BG = 0; var ORANGE = 0; var ORANGE_BG = 0; var RED = 0
     val ACCENT_LIGHT = Color.rgb(116, 150, 255)
-    val GREEN = Color.rgb(18, 150, 84)
-    val GREEN_BG = Color.rgb(229, 246, 236)
     val GREEN_LIGHT = Color.rgb(74, 222, 128)
-    val ORANGE_BG = Color.rgb(255, 243, 224)
-    val ORANGE = Color.rgb(194, 101, 0)
     val ORANGE_LIGHT = Color.rgb(251, 176, 59)
-    val RED = Color.rgb(220, 38, 38)
     val WHITE = Color.WHITE
     val WHITE_SOFT = Color.argb(210, 255, 255, 255)
     val WHITE_GLASS = Color.argb(46, 255, 255, 255)
+
+    init { setDark(false) }
+
+    fun setDark(on: Boolean) {
+        dark = on
+        if (!on) {
+            BG = Color.rgb(243, 244, 248); CARD = Color.WHITE
+            TEXT = Color.rgb(22, 24, 29); TEXT2 = Color.rgb(104, 110, 124); LINE = Color.rgb(228, 231, 237)
+            ACCENT = Color.rgb(59, 91, 219); ACCENT_DARK = Color.rgb(40, 62, 170); ACCENT_BG = Color.rgb(234, 239, 253)
+            GREEN = Color.rgb(18, 150, 84); GREEN_BG = Color.rgb(229, 246, 236)
+            ORANGE = Color.rgb(194, 101, 0); ORANGE_BG = Color.rgb(255, 243, 224)
+            RED = Color.rgb(220, 38, 38)
+        } else {
+            BG = Color.rgb(14, 16, 20); CARD = Color.rgb(27, 30, 37)
+            TEXT = Color.rgb(236, 238, 243); TEXT2 = Color.rgb(150, 157, 172); LINE = Color.rgb(45, 49, 59)
+            ACCENT = Color.rgb(92, 122, 240); ACCENT_DARK = Color.rgb(40, 56, 140); ACCENT_BG = Color.rgb(33, 42, 74)
+            GREEN = Color.rgb(22, 163, 74); GREEN_BG = Color.rgb(21, 50, 35)
+            ORANGE = Color.rgb(251, 176, 59); ORANGE_BG = Color.rgb(58, 41, 16)
+            RED = Color.rgb(248, 113, 113)
+        }
+    }
+
+    /** Decide el modo según el ajuste (0 sistema, 1 claro, 2 oscuro). */
+    fun applyTheme(ctx: Context) {
+        val night = (ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        setDark(when (Store.theme(ctx)) { 1 -> false; 2 -> true; else -> night })
+    }
+
     val PANEL_BG = Color.argb(238, 22, 24, 30)
     val PANEL_BTN = Color.rgb(54, 58, 68)
     val PANEL_HINT = Color.rgb(190, 195, 205)
     val REC_RED = Color.rgb(255, 120, 120)
 
     /** Color suave de fondo para el ícono de cada modo. */
-    fun modeTint(m: Mode) = when (m) {
+    fun modeTint(m: Mode) = if (dark) when (m) {
+        Mode.GUARD -> Color.rgb(35, 45, 80)
+        Mode.RECORDED -> Color.rgb(70, 30, 38)
+        Mode.SWIPE -> Color.rgb(22, 55, 42)
+        else -> Color.rgb(65, 48, 20)
+    } else when (m) {
         Mode.GUARD -> Color.rgb(232, 238, 255)
         Mode.RECORDED -> Color.rgb(255, 235, 238)
         Mode.SWIPE -> Color.rgb(232, 247, 240)

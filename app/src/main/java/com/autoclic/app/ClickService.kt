@@ -39,7 +39,7 @@ class ClickService : AccessibilityService() {
             private set
     }
 
-    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, REOPENING, RECONNECTING, RECORDING }
+    private enum class State { SETUP, WAITING, ACTING, OUTSIDE, CONTROL, PAUSED, COOLING, REOPENING, RECONNECTING, TESTING, RECORDING }
 
     private sealed class Item {
         class Gest(val groups: List<Group>) : Item()
@@ -85,6 +85,22 @@ class ClickService : AccessibilityService() {
     private var reconnects = 0
     private var picker: View? = null
 
+    // Reintentos con espera creciente
+    private var dcStreak = 0          // reconexiones seguidas sin volver a estar conectado
+    private var reopenStreak = 0      // veces seguidas que hubo que reabrir el juego
+    private var reopenBlocked = false
+    private var inGameSince = 0L
+
+    // Revisiones periódicas (batería, temperatura, ajustes, pantalla bloqueada)
+    private var healthNextAt = 0L
+    private var lowBatteryWarned = false
+    private var lockedWarned = false
+    private var missingWarned = setOf<String>()
+
+    // Probar todo
+    private var testReport = ""
+    private var lastNotif = ""
+
     // ---------------- Ciclo de vida ----------------
 
     override fun onServiceConnected() {
@@ -95,6 +111,22 @@ class ClickService : AccessibilityService() {
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                 .enabledInputMethodList.map { it.packageName }.toSet()
         }.getOrDefault(emptySet())
+        Journal.add(this, "🧩 Permiso de accesibilidad activo")
+        resumeIfNeeded()
+    }
+
+    /** Si un perfil estaba funcionando y el sistema cerró la app, lo retoma solo. */
+    private fun resumeIfNeeded() {
+        val id = Store.runningId(this)
+        if (id.isEmpty()) return
+        val p = Store.get(this, id) ?: run { Store.setRunning(this, ""); return }
+        handler.postDelayed({
+            if (profile != null) return@postDelayed
+            Journal.add(this, "🔁 Reanudando \"${p.name}\" después de un cierre inesperado")
+            KeepAliveService.start(this)
+            openProfile(p)
+            handler.postDelayed({ if (profile === p && state == State.SETUP) start() }, (p.reconnectWaitSec + 5) * 1000L)
+        }, 8000)
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
@@ -106,10 +138,19 @@ class ClickService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    override fun onUnbind(intent: Intent?): Boolean { closeAll(); instance = null; return super.onUnbind(intent) }
-    override fun onDestroy() { closeAll(); instance = null; super.onDestroy() }
+    override fun onUnbind(intent: Intent?): Boolean { stoppedBySystem(); instance = null; return super.onUnbind(intent) }
+    override fun onDestroy() { stoppedBySystem(); instance = null; super.onDestroy() }
 
-    val isRunning get() = state != State.SETUP && state != State.RECORDING
+    /** El sistema apagó el servicio (permiso desactivado o app cerrada): avisa y deja todo listo para reanudar. */
+    private fun stoppedBySystem() {
+        if (profile != null && isRunning) {
+            Journal.add(this, "⛔ AutoClic se detuvo (el sistema apagó el permiso o cerró la app)")
+            Alerts.notify(this, "AutoClic se detuvo", "El sistema apagó AutoClic. Abre la app y revisa que el permiso de accesibilidad siga activo.")
+        }
+        closeAll(user = false)
+    }
+
+    val isRunning get() = state != State.SETUP && state != State.RECORDING && state != State.TESTING
 
     // ---------------- Abrir / cerrar un perfil ----------------
 
@@ -123,7 +164,8 @@ class ClickService : AccessibilityService() {
         if (p.gamePkg.isNotEmpty()) launchGame(p)
     }
 
-    fun closeAll(stopKeepAlive: Boolean = true) {
+    fun closeAll(stopKeepAlive: Boolean = true, user: Boolean = true) {
+        if (user && profile != null && stopKeepAlive) { Store.setRunning(this, ""); Journal.add(this, "■ Perfil cerrado") }
         stopRun()
         closeRecorder(null)
         closePicker()
@@ -154,6 +196,11 @@ class ClickService : AccessibilityService() {
         markers.forEach { (name, pair) -> centers[name] = pair.first.centerOnScreen() }
         setMarkersVisible(false)
         count = 0; outsideSince = 0; reconnects = 0
+        dcStreak = 0; reopenStreak = 0; reopenBlocked = false; inGameSince = 0
+        healthNextAt = 0; lowBatteryWarned = false; lockedWarned = false; missingWarned = emptySet()
+        testReport = ""
+        Store.setRunning(this, p.id)
+        Journal.add(this, "▶ Iniciado \"${p.name}\" (cada ${fmtInterval(p.intervalSec)})")
         dcRefCache = if (p.dcOn && p.hasDcRef) Vision.decode(p.dcRef) else null
         dcHits = 0; dcFailNotified = false
         dcNextAt = now() + 10_000
@@ -174,6 +221,7 @@ class ClickService : AccessibilityService() {
 
     /** Detener desde el panel: vuelve a la configuración con los círculos visibles. */
     private fun stopToSetup() {
+        if (isRunning) { Store.setRunning(this, ""); Journal.add(this, "■ Detenido ($count ciclos, $reconnects reconexiones)") }
         stopRun()
         setMarkersVisible(true)
         buildPanel()
@@ -186,15 +234,32 @@ class ClickService : AccessibilityService() {
 
     private fun toggleControl() {
         val p = profile ?: return
-        if (state == State.CONTROL) {
+        if (state == State.CONTROL || state == State.PAUSED) {
             state = State.WAITING; nextAt = now() + 2000
+            Journal.add(this, "▶ Sigue en automático")
         } else {
+            Journal.add(this, "✋ Tomaste el control por ${p.takeControlMin} min")
             cancelCycle()
             state = State.CONTROL
             controlUntil = now() + p.takeControlMin * 60_000L
             toast("Tienes el control por ${p.takeControlMin} min")
         }
         updateStatus()
+    }
+
+    /** Botones de la notificación. */
+    fun remote(action: String) {
+        when (action) {
+            "pause" -> if (isRunning && state != State.PAUSED) {
+                cancelCycle(); state = State.PAUSED
+                Journal.add(this, "⏸ Pausado desde la notificación"); updateStatus()
+            }
+            "resume" -> if (state == State.PAUSED || state == State.CONTROL) {
+                state = State.WAITING; nextAt = now() + 3000
+                Journal.add(this, "▶ Reanudado desde la notificación"); updateStatus()
+            }
+            "stop" -> { closeAll(); }
+        }
     }
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -214,17 +279,25 @@ class ClickService : AccessibilityService() {
             val screenOn = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
 
             // Vigilar que el juego esté en pantalla.
-            if (p.gamePkg.isNotEmpty() && state != State.REOPENING && state != State.RECONNECTING && state != State.CONTROL && screenOn) {
+            if (p.gamePkg.isNotEmpty() && state !in setOf(State.REOPENING, State.RECONNECTING, State.CONTROL, State.PAUSED, State.COOLING) && screenOn) {
                 val inGame = foregroundPkg() == p.gamePkg
                 if (!inGame) {
                     if (outsideSince == 0L) outsideSince = t
-                    if (state != State.OUTSIDE && t - outsideSince > 3000) { cancelCycle(); state = State.OUTSIDE }
-                    if (state == State.OUTSIDE && p.reopen && t - outsideSince > p.reopenAfterMin * 60_000L) reopenGame(p)
+                    if (state != State.OUTSIDE && t - outsideSince > 3000) {
+                        cancelCycle(); state = State.OUTSIDE; Journal.add(this@ClickService, "⏸ El juego no está en pantalla: en pausa")
+                    }
+                    if (state == State.OUTSIDE && p.reopen && !reopenBlocked && t - outsideSince > p.reopenAfterMin * 60_000L) reopenGame(p)
+                    inGameSince = 0
                 } else {
                     outsideSince = 0
+                    if (inGameSince == 0L) inGameSince = t
+                    // 3 minutos seguidos en el juego = la reapertura funcionó.
+                    if (reopenStreak > 0 && t - inGameSince > 180_000) reopenStreak = 0
                     if (state == State.OUTSIDE) { state = State.WAITING; nextAt = max(nextAt, t + 3000) }
                 }
             }
+
+            if (t >= healthNextAt) { healthNextAt = t + 30_000; checkHealth(p, screenOn) }
 
             // Revisar cada cierto tiempo si el servidor te desconectó.
             if (state == State.WAITING && screenOn && dcRefCache != null && !dcBusy && t >= dcNextAt) {
@@ -289,12 +362,13 @@ class ClickService : AccessibilityService() {
         }
     }
 
-    private fun buildGuard(p: Profile): List<Item> {
+    /** Acciones activas del Anti-AFK (nombre → cómo armarla). */
+    private fun guardActions(p: Profile): List<Pair<String, () -> List<Item>>> {
         val r = dp(p.joySizeDp).toFloat()
         val joy = m("joy"); val cam = m("cam"); val btn = m("btn")
-        val acts = mutableListOf<() -> List<Item>>()
+        val acts = mutableListOf<Pair<String, () -> List<Item>>>()
 
-        if (p.gSteps && joy != null) acts += {
+        if (p.gSteps && joy != null) acts += "Pasos" to {
             val d = Dir.entries.filter { it != Dir.CUSTOM }.random()
             val ms = (p.gStepMs * Random.nextDouble(0.7, 1.3)).toLong()
             val go = PointF(joy.x + d.dx * r, joy.y + d.dy * r)
@@ -304,7 +378,7 @@ class ClickService : AccessibilityService() {
                 G.group(Random.nextLong(300, 900), G.hold(joy, back, ms)),
             )))
         }
-        if (p.gCamera && cam != null) acts += {
+        if (p.gCamera && cam != null) acts += "Cámara" to {
             val w = screenSize().x
             val dx = (if (Random.nextBoolean()) 1 else -1) * w * Random.nextDouble(0.06, 0.16).toFloat()
             val dy = Random.nextDouble(-0.02, 0.02).toFloat() * w
@@ -313,13 +387,26 @@ class ClickService : AccessibilityService() {
             if (Random.nextBoolean()) groups += G.group(Random.nextLong(800, 2500), G.swipe(b, a, Random.nextLong(350, 700)))
             listOf(Item.Gest(groups))
         }
-        if (p.gButton && btn != null) acts += {
+        if (p.gButton && btn != null) acts += "Botón" to {
             listOf(Item.Gest(listOf(
                 G.group(0, G.tap(btn)),
                 G.group(Random.nextLong(1500, 5000), G.tap(btn)),
             )))
         }
 
+        return acts
+    }
+
+    private fun anchorItems(p: Profile): List<Item>? {
+        val joy = m("joy") ?: return null
+        if (p.anchorDir == Dir.CUSTOM) return null
+        val r = dp(p.joySizeDp).toFloat()
+        val to = PointF(joy.x + p.anchorDir.dx * r, joy.y + p.anchorDir.dy * r)
+        return listOf(Item.Gest(listOf(G.group(300, G.hold(joy, to, p.anchorMs.toLong())))))
+    }
+
+    private fun buildGuard(p: Profile): List<Item> {
+        val acts = guardActions(p).map { it.second }
         val items = mutableListOf<Item>()
         val n = if (acts.size <= 1) acts.size else Random.nextInt(1, min(2, acts.size) + 1)
         acts.shuffled().take(n).forEach { a -> items += a(); items += Item.Wait(Random.nextLong(600, 1800)) }
@@ -328,10 +415,7 @@ class ClickService : AccessibilityService() {
         if (p.gCommands && cmds.isNotEmpty() && m("chat") != null && (items.isEmpty() || Random.nextFloat() < 0.35f)) {
             items += Item.Cmd(cmds.random()); items += Item.Wait(1000)
         }
-        if (p.gAnchor && joy != null && p.anchorDir != Dir.CUSTOM) {
-            val to = PointF(joy.x + p.anchorDir.dx * r, joy.y + p.anchorDir.dy * r)
-            items += Item.Gest(listOf(G.group(300, G.hold(joy, to, p.anchorMs.toLong()))))
-        }
+        if (p.gAnchor) anchorItems(p)?.let { items += it }
         return items
     }
 
@@ -409,13 +493,24 @@ class ClickService : AccessibilityService() {
 
     private fun reopenGame(p: Profile) {
         cancelCycle()
+        reopenStreak++
+        if (reopenStreak > 5) {
+            reopenBlocked = true
+            Journal.add(this, "⚠ Dejé de reabrir el juego: falló 5 veces seguidas")
+            Alerts.notify(this, "AutoClic no pudo reabrir el juego", "Lo intentó 5 veces seguidas. Revisa el teléfono; queda en pausa hasta que vuelvas al juego.")
+            return
+        }
+        Journal.add(this, "🔄 Reabriendo el juego (intento $reopenStreak)")
         state = State.REOPENING
         if (!launchGame(p)) {
             issue("No pude abrir el juego"); state = State.OUTSIDE; outsideSince = now(); return
         }
         handler.postDelayed({
             if (state != State.REOPENING) return@postDelayed
-            if (foregroundPkg() != p.gamePkg) { state = State.OUTSIDE; outsideSince = now(); return@postDelayed }
+            if (foregroundPkg() != p.gamePkg) {
+                Journal.add(this, "⚠ El juego no quedó abierto. ¿Falta \"abrir ventanas en segundo plano\"?")
+                state = State.OUTSIDE; outsideSince = now(); return@postDelayed
+            }
             outsideSince = 0
             dcNextAt = now() + 30_000
             if (p.reconnect.isNotEmpty()) {
@@ -426,6 +521,102 @@ class ClickService : AccessibilityService() {
                 state = State.WAITING; nextAt = now() + 5000
             }
         }, p.reconnectWaitSec * 1000L)
+    }
+
+    // ---------------- Revisiones de salud ----------------
+
+    /** Cada 30 s: temperatura y batería, pantalla bloqueada y ajustes que se hayan desactivado. */
+    private fun checkHealth(p: Profile, screenOn: Boolean) {
+        Phone.battery(this)?.let { b ->
+            if (state == State.COOLING && b.tempC <= 40f) {
+                state = State.WAITING; nextAt = now() + 5000
+                Journal.add(this, "✓ Batería a ${b.tempC.toInt()} °C: sigue funcionando")
+            } else if (isRunning && state != State.COOLING && b.tempC >= 45f) {
+                cancelCycle(); state = State.COOLING
+                Journal.add(this, "🌡 Batería a ${b.tempC.toInt()} °C: pausa para enfriar")
+                Alerts.notify(this, "El teléfono está caliente", "La batería está a ${b.tempC.toInt()} °C. AutoClic se pausa hasta que baje de 40 °C.", 3)
+            }
+            if (!b.plugged && b.level in 0..15 && !lowBatteryWarned) {
+                lowBatteryWarned = true
+                Journal.add(this, "🪫 Batería al ${b.level} % sin cargador")
+                Alerts.notify(this, "Batería baja", "Queda ${b.level} % y el teléfono no está cargando. Conéctalo para que AutoClic siga.", 3)
+            }
+            if (b.plugged) lowBatteryWarned = false
+        }
+        if (screenOn && Phone.screenLocked(this)) {
+            if (!lockedWarned) {
+                lockedWarned = true
+                Journal.add(this, "🔒 La pantalla está bloqueada: no puede tocar el juego")
+                Alerts.notify(this, "Pantalla bloqueada", "Con la pantalla bloqueada AutoClic no puede tocar el juego. Quita el bloqueo con clave.", 4)
+            }
+        } else lockedWarned = false
+        val missing = Phone.missing(this).filter { it.key != "acc" }.map { it.key }.toSet()
+        val newly = missing - missingWarned
+        if (newly.isNotEmpty()) {
+            val names = Phone.steps().filter { it.key in newly }.joinToString(", ") { it.title }
+            Journal.add(this, "⚠ Ajuste no activado: $names")
+            issue("Revisa en la app: $names")
+        }
+        missingWarned = missing
+    }
+
+    // ---------------- Probar todo ----------------
+
+    /** Hace una vez cada acción por separado y dice cuál funcionó. No toca la reconexión. */
+    private fun testAll() {
+        val p = profile ?: return
+        centers.clear()
+        markers.forEach { (name, pair) -> centers[name] = pair.first.centerOnScreen() }
+        setMarkersVisible(false)
+        val tests = mutableListOf<Pair<String, List<Item>>>()
+        if (p.mode == Mode.GUARD) {
+            guardActions(p).forEach { (name, make) -> tests += name to make() }
+            if (p.gCommands && p.commandList.isNotEmpty() && m("chat") != null) tests += "Comando" to listOf(Item.Cmd(p.commandList.first()))
+            if (p.gAnchor && m("joy") != null) anchorItems(p)?.let { tests += "Esquina" to it }
+        } else if (p.mode != Mode.RECORDED || p.recording.isNotEmpty()) {
+            tests += p.mode.title to buildCycle(p)
+        }
+        state = State.TESTING
+        val g = ++cycleGen
+        val results = mutableListOf<String>()
+        fun runTest(i: Int) {
+            if (g != cycleGen) return
+            if (i >= tests.size) { finishTest(p, results); return }
+            val (name, items) = tests[i]
+            testReport = "🧪 Probando ${i + 1}/${tests.size}: $name…"
+            buildPanel()
+            val fails0 = player.failures; val issue0 = issueUntil
+            runItems(items, 0, g) {
+                val ok = player.failures == fails0 && issueUntil == issue0
+                results += (if (ok) "✓ " else "⚠ ") + name + if (ok) "" else " (falló: revisa su círculo)"
+                handler.postDelayed({ runTest(i + 1) }, 1200)
+            }
+        }
+        Journal.add(this, "🧪 Probar todo: ${tests.size} acciones")
+        runTest(0)
+    }
+
+    private fun finishTest(p: Profile, results: MutableList<String>) {
+        fun done() {
+            state = State.SETUP
+            testReport = if (results.isEmpty()) "No hay acciones para probar." else results.joinToString("\n")
+            Journal.add(this, "🧪 Resultado: " + results.joinToString(" · "))
+            setMarkersVisible(true)
+            buildPanel()
+        }
+        val ref = if (p.dcOn && p.hasDcRef) Vision.decode(p.dcRef) else null
+        if (ref == null || !Screen.canGrab()) {
+            if (p.dcOn && !p.hasDcRef) results += "⚠ Desconexión: falta marcar la pantalla (📸)"
+            done(); return
+        }
+        measure(p, ref) { sim ->
+            results += when {
+                sim < 0 -> "⚠ Detección: no pude sacar captura"
+                sim >= p.dcMin -> "📡 Detección: parecido $sim % → diría DESCONECTADO"
+                else -> "✓ Detección: parecido $sim % → conectado"
+            }
+            done()
+        }
     }
 
     // ---------------- Detectar desconexión ----------------
@@ -469,16 +660,27 @@ class ClickService : AccessibilityService() {
                 dcHits++
                 if (dcHits >= 2) { dcHits = 0; reconnectNow(p) }
                 else dcNextAt = now() + 4000   // confirma de nuevo en 4 s para no equivocarse
-            } else dcHits = 0
+            } else {
+                dcHits = 0
+                if (dcStreak > 0) { Journal.add(this, "✓ Conectado de nuevo"); dcStreak = 0 }
+            }
         }
     }
 
     private fun reconnectNow(p: Profile) {
         cancelCycle()
-        reconnects++
+        reconnects++; dcStreak++
+        Journal.add(this, "📡 Desconexión detectada (intento $dcStreak)")
         if (p.reconnect.isEmpty()) {
             issue("Te desconectaron, pero no grabaste la reconexión (🔁)")
+            Journal.add(this, "⚠ No hay toques de reconexión grabados")
             dcNextAt = now() + 120_000; return
+        }
+        if (dcStreak > 5) {
+            dcRefCache = null
+            Journal.add(this, "⚠ Dejé de reconectar: 5 intentos seguidos sin éxito")
+            Alerts.notify(this, "AutoClic no pudo reconectar", "Lo intentó 5 veces seguidas. Revisa el servidor o la grabación de reconexión (🔁).")
+            issue("No pude reconectar tras 5 intentos"); return
         }
         state = State.RECONNECTING
         updateStatus()
@@ -487,7 +689,9 @@ class ClickService : AccessibilityService() {
             if (g != cycleGen) return@play
             state = State.WAITING
             nextAt = max(nextAt, now() + p.reconnectWaitSec * 1000L)
-            dcNextAt = now() + p.reconnectWaitSec * 1000L + 15_000
+            // Cada intento fallido espera más: 0, 1, 3, 10 minutos…
+            val backoff = listOf(0L, 60_000L, 180_000L, 600_000L, 600_000L)[(dcStreak - 1).coerceIn(0, 4)]
+            dcNextAt = now() + p.reconnectWaitSec * 1000L + 15_000 + backoff
             updateStatus()
         }
     }
@@ -608,6 +812,12 @@ class ClickService : AccessibilityService() {
                 maxWidth = dp(280); setLineSpacing(0f, 1.2f)
                 text = steps.mapIndexed { i, s -> "${i + 1}.  $s" }.joinToString("\n")
             })
+            if (testReport.isNotEmpty()) layout.addView(TextView(this).apply {
+                setTextColor(Ui.WHITE); textSize = 12.5f; maxWidth = dp(280); setLineSpacing(0f, 1.2f)
+                background = Ui.rounded(Ui.PANEL_BTN, dp(12).toFloat())
+                setPadding(dp(10), dp(8), dp(10), dp(8)); text = testReport
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(10) }
+            })
 
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             row.addView(Ui.pillButton(this, "▶  Iniciar", Ui.GREEN) { start() })
@@ -615,6 +825,9 @@ class ClickService : AccessibilityService() {
                 val label = if (p.recording.isEmpty()) "⏺  Grabar" else "⏺  Regrabar"
                 row.addView(Ui.pillButton(this, label, Ui.PANEL_BTN) { openRecorder(false) })
             }
+            if (state == State.TESTING) row.addView(Ui.pillButton(this, "■ Parar prueba", Ui.RED) {
+                cancelCycle(); state = State.SETUP; testReport = "Prueba detenida"; setMarkersVisible(true); buildPanel()
+            }) else row.addView(Ui.pillButton(this, "🧪 Probar todo", Ui.PANEL_BTN) { testAll() })
             row.addView(Ui.pillButton(this, "✕", Ui.PANEL_BTN) { closeAll() })
             layout.addView(row)
 
@@ -652,12 +865,26 @@ class ClickService : AccessibilityService() {
                 if (p.reopen) "Fuera · reabre en ${clock(left)}" else "Fuera del juego"
             }
             State.CONTROL -> "Tu control · ${clock(controlUntil - t)}"
+            State.PAUSED -> "En pausa"
+            State.COOLING -> "Enfriando el teléfono…"
             State.REOPENING -> "Abriendo el juego…"
             State.RECONNECTING -> "Reconectando…"
             else -> ""
         }
         val warn = t < issueUntil
         v.text = if (warn) "⚠ $issueText" else text
+        // Texto de la notificación fija (solo cambia cuando cambia el estado).
+        val notif = when (state) {
+            State.WAITING, State.ACTING -> "Funcionando · $count ciclos" + if (reconnects > 0) " · $reconnects reconexiones" else ""
+            State.OUTSIDE -> "En pausa: el juego no está en pantalla"
+            State.CONTROL -> "Tienes el control"
+            State.PAUSED -> "En pausa"
+            State.COOLING -> "En pausa: el teléfono está caliente"
+            State.REOPENING -> "Abriendo el juego…"
+            State.RECONNECTING -> "Reconectando…"
+            else -> "Listo para iniciar"
+        }
+        if (notif != lastNotif) { lastNotif = notif; KeepAliveService.update(notif, state == State.PAUSED || state == State.CONTROL) }
         dotView?.background = Ui.rounded(when {
             warn -> Ui.RED
             state == State.WAITING -> Ui.GREEN_LIGHT
@@ -674,6 +901,7 @@ class ClickService : AccessibilityService() {
     }
 
     private fun issue(msg: String) {
+        if (msg != issueText || now() > issueUntil) Journal.add(this, "⚠ $msg")
         issueText = msg; issueUntil = now() + 8000
         toast(msg); updateStatus()
     }
@@ -703,8 +931,13 @@ class ClickService : AccessibilityService() {
             val (w, h) = v.windowSize()
             val saved = p.markers[name]
             val def = MarkerView.defaultFraction(name)
-            val x = saved?.get(0) ?: (s.x * def.first - w / 2f).toInt()
-            val y = saved?.get(1) ?: (s.y * def.second - h / 2f).toInt()
+            var x = saved?.get(0) ?: (s.x * def.first - w / 2f).toInt()
+            var y = saved?.get(1) ?: (s.y * def.second - h / 2f).toInt()
+            // Si se guardó con otro tamaño de pantalla (otro teléfono o girado), se ajusta en proporción.
+            if (saved != null && saved.size >= 4 && saved[2] > 0 && saved[3] > 0 && (saved[2] != s.x || saved[3] != s.y)) {
+                x = ((saved[0] + w / 2f) * s.x / saved[2] - w / 2f).toInt()
+                y = ((saved[1] + h / 2f) * s.y / saved[3] - h / 2f).toInt()
+            }
             val lp = overlayParams(w, h, x, y)
             makeDraggable(v, lp, v) { saveMarker(name, lp) }
             wm.addView(v, lp)
@@ -714,7 +947,8 @@ class ClickService : AccessibilityService() {
 
     private fun saveMarker(name: String, lp: WindowManager.LayoutParams) {
         val p = profile ?: return
-        p.markers[name] = intArrayOf(lp.x, lp.y)
+        val s = screenSize()
+        p.markers[name] = intArrayOf(lp.x, lp.y, s.x, s.y)
         Store.save(this, p)
     }
 

@@ -69,6 +69,19 @@ class KeepAliveService : Service() {
             private set
         private const val CH = "autoclic_run"
         private val handler = Handler(Looper.getMainLooper())
+        private var running: KeepAliveService? = null
+        private var lastText = "Cuidando tu perfil."
+        private var lastPaused = false
+
+        /** Cambia el texto de la notificación fija (y el botón Pausar/Reanudar). */
+        fun update(text: String, paused: Boolean) {
+            if (text == lastText && paused == lastPaused) return
+            lastText = text; lastPaused = paused
+            val s = running ?: return
+            runCatching {
+                (s.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, s.buildNotification())
+            }
+        }
 
         fun start(ctx: Context, resultCode: Int = 0, data: Intent? = null) {
             val i = Intent(ctx, KeepAliveService::class.java)
@@ -129,6 +142,14 @@ class KeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Botones de la notificación: pausar / reanudar / detener.
+        val action = intent?.getStringExtra("action")
+        if (action != null) {
+            ClickService.instance?.remote(action)
+            if (action == "stop") stopSelf()
+            return START_NOT_STICKY
+        }
+        running = this
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra("data", Intent::class.java)
         else @Suppress("DEPRECATION") intent?.getParcelableExtra("data")
         val n = buildNotification()
@@ -152,10 +173,15 @@ class KeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        running = null
         runCatching { projection?.stop() }
         projection = null
         super.onDestroy()
     }
+
+    private fun actionIntent(action: String, code: Int) = PendingIntent.getService(this, code,
+        Intent(this, KeepAliveService::class.java).putExtra("action", action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun buildNotification(): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -167,9 +193,13 @@ class KeepAliveService : Service() {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CH) else @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle("AutoClic está funcionando")
-            .setContentText("Cuidando tu perfil. Toca para abrir.")
+            .setContentText(lastText)
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null, if (lastPaused) "▶ Reanudar" else "⏸ Pausar",
+                actionIntent(if (lastPaused) "resume" else "pause", 10)).build())
+            .addAction(Notification.Action.Builder(null, "■ Detener", actionIntent("stop", 11)).build())
             .build()
     }
 }

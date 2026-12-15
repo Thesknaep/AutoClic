@@ -28,7 +28,7 @@ import android.widget.Toast
 /** Pantallas de la app: inicio, editor de perfil, preparar el teléfono. Interfaz hecha en código. */
 class MainActivity : Activity() {
 
-    private enum class Page { HOME, EDITOR, SETUP }
+    private enum class Page { HOME, EDITOR, SETUP, HISTORY, WELCOME }
 
     private var screen = Page.HOME
     private var editing: Profile? = null
@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private var scroll: ScrollView? = null
     private var pickingBmp: Bitmap? = null
     private var pendingStart: Profile? = null
+    private var checkingKey: String? = null   // paso que el usuario fue a activar en Ajustes
 
     // Campos de texto del editor (se leen antes de redibujar o guardar).
     private var nameField: EditText? = null
@@ -49,15 +50,28 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Ui.applyTheme(this)
+        setTheme(if (Ui.dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
         window.statusBarColor = Ui.BG
         window.navigationBarColor = Ui.CARD
         @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.decorView.systemUiVisibility = if (Ui.dark) 0
+        else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (!Store.mark(this, "welcome")) screen = Page.WELCOME
     }
 
     override fun onResume() {
         super.onResume()
+        render()
+        // Volviste de Ajustes: comprueba si quedó activado lo que fuiste a cambiar.
+        val key = checkingKey ?: return
+        checkingKey = null
+        Handler(Looper.getMainLooper()).postDelayed({ verifyStep(key) }, 700)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
     }
 
@@ -68,6 +82,8 @@ class MainActivity : Activity() {
             bmp != null && e != null -> renderPicker(e, bmp)
             screen == Page.EDITOR && e != null -> renderEditor(e)
             screen == Page.SETUP -> renderSetup()
+            screen == Page.HISTORY -> renderHistory()
+            screen == Page.WELCOME -> renderWelcome()
             else -> renderHome()
         }
     }
@@ -76,6 +92,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             pickingBmp != null -> { pickingBmp = null; render() }
+            screen == Page.WELCOME -> @Suppress("DEPRECATION") super.onBackPressed()
             screen != Page.HOME -> goHome()
             else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
@@ -137,7 +154,7 @@ class MainActivity : Activity() {
 
             val steps = Phone.steps()
             val done = steps.count { Phone.isDone(context, it) }
-            if (ClickService.instance != null && done < steps.size) addView(setupCard(done, steps.size))
+            if (ClickService.instance != null && (done < steps.size || Phone.missing(context).isNotEmpty())) addView(setupCard(done, steps.size))
 
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -175,8 +192,12 @@ class MainActivity : Activity() {
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(Ui.text(context, "AutoClic", 28f, Ui.WHITE, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Ui.badge(context, if (active) "●  Activo" else "Sin permiso",
-                if (active) Ui.GREEN else Ui.ORANGE, if (active) Ui.GREEN_BG else Ui.ORANGE_BG))
+            addView(heroIcon("🕘") { renderHistory() })
+            addView(heroIcon("⚙️") { settingsMenu() })
+        })
+        addView(Ui.badge(context, if (active) "●  Activo" else "Sin permiso",
+            if (active) Ui.GREEN else Ui.ORANGE, if (active) Ui.GREEN_BG else Ui.ORANGE_BG).apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) }
         })
         addView(Ui.text(context, "Tu personaje sigue activo aunque no estés.", 15f, Ui.WHITE_SOFT).apply { setPadding(0, dp(4), 0, 0) })
         if (!active) {
@@ -199,13 +220,37 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun heroIcon(emoji: String, onClick: () -> Unit) = Ui.text(this, emoji, 17f).apply {
+        gravity = Gravity.CENTER
+        background = Ui.rounded(Ui.WHITE_GLASS, dp(19).toFloat())
+        layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(8) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun settingsMenu() {
+        val themes = arrayOf("Como el sistema", "Claro", "Oscuro")
+        AlertDialog.Builder(this).setTitle("Ajustes")
+            .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}", "ℹ️  Acerca de AutoClic")) { _, i ->
+                when (i) {
+                    0 -> AlertDialog.Builder(this).setTitle("Tema")
+                        .setSingleChoiceItems(themes, Store.theme(this)) { d, t -> Store.setTheme(this, t); d.dismiss(); recreate() }
+                        .show()
+                    1 -> renderHistory()
+                    2 -> renderSetup()
+                    3 -> renderWelcome(aboutOnly = true)
+                }
+            }.show()
+    }
+
     private fun setupCard(done: Int, total: Int) = Ui.card(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        addView(Ui.iconBubble(context, "📱", Ui.ORANGE_BG, 44))
+        val bad = Phone.missing(context).size
+        addView(Ui.iconBubble(context, if (bad > 0) "⚠️" else "📱", if (bad > 0) Ui.ORANGE_BG else Ui.ORANGE_BG, 44))
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(Ui.text(context, "Prepara tu ${Phone.brandName}", 16f, bold = true))
-            addView(Ui.text(context, "$done de $total listos · para que no cierre AutoClic", 13f, Ui.TEXT2))
+            addView(Ui.text(context, if (bad > 0) "$bad ${if (bad == 1) "ajuste no está activado" else "ajustes no están activados"} · revisa"
+                else "$done de $total listos · para que no cierre AutoClic", 13f, if (bad > 0) Ui.RED else Ui.TEXT2, bold = bad > 0))
             addView(progress(done, total).apply { setPadding(0, dp(8), 0, 0) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(Ui.text(context, "›", 26f, Ui.TEXT2).apply { setPadding(dp(10), 0, 0, 0) })
@@ -308,6 +353,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
         }
         Store.setLast(this, p.id)
+        if (!preStartCheck(p)) return
         if (p.dcOn && Screen.needsProjection && KeepAliveService.projection == null) {
             pendingStart = p
             Toast.makeText(this, "Acepta para que AutoClic pueda mirar si te desconectan", Toast.LENGTH_LONG).show()
@@ -317,6 +363,27 @@ class MainActivity : Activity() {
         }
         KeepAliveService.start(this)
         launch(p)
+    }
+
+    private var skipCheckFor: String? = null
+
+    /** Antes de iniciar: avisa de lo que el sistema dice que NO está activado. Devuelve true si puede seguir. */
+    private fun preStartCheck(p: Profile): Boolean {
+        if (skipCheckFor == p.id) { skipCheckFor = null; return true }
+        val problems = mutableListOf<String>()
+        Phone.missing(this).filter { it.key != "acc" }.forEach { problems += "• ${it.title}: no está activado" }
+        Phone.steps().filter { it.check(this) == Phone.Status.UNKNOWN && !Store.mark(this, it.key) }
+            .forEach { problems += "• ${it.title}: sin confirmar" }
+        val b = Phone.battery(this)
+        if (b != null && !b.plugged) problems += "• El teléfono no está cargando"
+        if (p.gamePkg.isNotEmpty() && (p.reopen || p.dcOn) && p.reconnect.isEmpty()) problems += "• Falta grabar cómo reconectar (🔁 en el panel)"
+        if (problems.isEmpty()) return true
+        AlertDialog.Builder(this).setTitle("Revisa antes de dejarlo solo")
+            .setMessage(problems.joinToString("\n") + "\n\nPuedes iniciar igual, pero podría detenerse sin que te enteres.")
+            .setPositiveButton("Revisar") { _, _ -> renderSetup() }
+            .setNegativeButton("Iniciar igual") { _, _ -> skipCheckFor = p.id; startProfile(p) }
+            .show()
+        return false
     }
 
     private fun launch(p: Profile) {
@@ -719,51 +786,188 @@ class MainActivity : Activity() {
     private fun renderSetup() {
         screen = Page.SETUP
         val steps = Phone.steps()
-        val done = steps.count { Phone.isDone(this, it) }
-        page(bottom = {
+        val statuses = steps.map { Phone.status(this, it) }
+        val done = statuses.count { it == Phone.Status.OK }
+        val bad = statuses.count { it == Phone.Status.MISSING }
+        page(keepScroll = true, bottom = {
             addView(Ui.primaryButton(context, if (done == steps.size) "✓  Todo listo" else "Listo por ahora", Ui.ACCENT) { goHome() },
                 LinearLayout.LayoutParams(0, -2, 1f))
         }) {
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 0, 0, dp(14))
-                addView(Ui.text(context, "←", 22f, Ui.TEXT, bold = true).apply {
-                    gravity = Gravity.CENTER
-                    background = Ui.rounded(Ui.CARD, dp(22).toFloat())
-                    setOnClickListener { goHome() }
-                }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(Ui.text(context, "Prepara tu ${Phone.brandName}", 22f, bold = true))
-                    addView(Ui.text(context, "$done de ${steps.size} listos · se hace una sola vez", 13.5f, Ui.TEXT2))
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(topBar("Prepara tu ${Phone.brandName}", "$done de ${steps.size} listos · se hace una sola vez"))
+            if (bad > 0) addView(Ui.text(context, "⚠  $bad ${if (bad == 1) "ajuste no está activado" else "ajustes no están activados"}. Toca \"Revisar\" en cada uno.",
+                14f, Ui.RED, bold = true).apply {
+                background = Ui.rounded(Ui.ORANGE_BG, dp(14).toFloat())
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
             })
-            addView(Ui.text(context, "${Phone.brandName} cierra las apps que trabajan en segundo plano para ahorrar batería. Estos pasos evitan que apague AutoClic mientras cuida a tu personaje.",
+            addView(Ui.text(context, "${Phone.brandName} cierra las apps que trabajan en segundo plano para ahorrar batería. Estos pasos evitan que apague AutoClic mientras cuida a tu personaje. La app revisa sola los que puede.",
                 14f, Ui.TEXT2).apply { setPadding(dp(2), 0, dp(2), dp(14)) })
-            steps.forEachIndexed { i, s -> addView(setupStepCard(i + 1, s)) }
+            steps.forEachIndexed { i, st -> addView(setupStepCard(i + 1, st, statuses[i])) }
         }
     }
 
-    private fun setupStepCard(n: Int, s: Phone.Step) = Ui.card(this).apply {
-        val ok = Phone.isDone(context, s)
-        if (ok) background = Ui.rounded(Ui.CARD, dp(20).toFloat(), Ui.GREEN_LIGHT, dp(2))
+    private fun setupStepCard(n: Int, s: Phone.Step, st: Phone.Status) = Ui.card(this).apply {
+        val auto = s.check(context) != Phone.Status.UNKNOWN   // el sistema lo puede comprobar
+        when (st) {
+            Phone.Status.OK -> background = Ui.rounded(Ui.CARD, dp(20).toFloat(), Ui.GREEN_LIGHT, dp(2))
+            Phone.Status.MISSING -> background = Ui.rounded(Ui.CARD, dp(20).toFloat(), Ui.RED, dp(2))
+            else -> {}
+        }
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(Ui.iconBubble(context, s.emoji, if (ok) Ui.GREEN_BG else Ui.BG, 42))
+            addView(Ui.iconBubble(context, s.emoji, if (st == Phone.Status.OK) Ui.GREEN_BG else Ui.BG, 42))
             addView(Ui.text(context, "$n. ${s.title}", 16f, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(if (ok) Ui.badge(context, "✓ Listo", Ui.GREEN, Ui.GREEN_BG) else Ui.badge(context, "Pendiente", Ui.ORANGE, Ui.ORANGE_BG))
+            addView(when (st) {
+                Phone.Status.OK -> Ui.badge(context, if (auto) "✓ Activado" else "✓ Hecho", Ui.GREEN, Ui.GREEN_BG)
+                Phone.Status.MISSING -> Ui.badge(context, "✗ No activado", Ui.RED, Ui.ORANGE_BG)
+                else -> Ui.badge(context, "Pendiente", Ui.ORANGE, Ui.ORANGE_BG)
+            })
         })
-        addView(Ui.text(context, s.how, 14f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, dp(4)) })
-        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        if (s.button != null && s.open != null && !(ok && s.auto != null && s.key != "battery")) {
-            row.addView(Ui.secondaryButton(context, s.button) { s.open.invoke(this@MainActivity) },
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        addView(Ui.text(context, if (st == Phone.Status.MISSING && s.fix.isNotEmpty()) s.fix else s.how, 14f,
+            if (st == Phone.Status.MISSING) Ui.TEXT else Ui.TEXT2).apply { setPadding(0, dp(10), 0, dp(4)) })
+        if (auto) addView(Ui.text(context, if (st == Phone.Status.OK) "La app comprobó que está activado." else "La app comprueba este ajuste sola.",
+            12.5f, Ui.TEXT2))
+        else addView(Ui.text(context, "Este ajuste el teléfono no deja comprobarlo: confírmalo tú.", 12.5f, Ui.TEXT2))
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        if (s.button != null && s.open != null && st != Phone.Status.OK || (s.key == "battery" && Phone.isXiaomi && s.open != null)) {
+            val label = if (st == Phone.Status.MISSING) "Revisar" else s.button ?: "Abrir ajustes"
+            row.addView(Ui.secondaryButton(context, label) {
+                checkingKey = s.key
+                s.open?.invoke(this@MainActivity)
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         }
-        if (s.auto == null) {
-            row.addView(Ui.chip(context, if (ok) "Desmarcar" else "Ya lo hice ✓", !ok) {
-                Store.setMark(context, s.key, !ok); renderSetup()
+        if (!auto) {
+            row.addView(Ui.chip(context, if (st == Phone.Status.OK) "Desmarcar" else "Ya lo hice ✓", st != Phone.Status.OK) {
+                Store.setMark(context, s.key, st != Phone.Status.OK); renderSetup()
             }.apply { setPadding(dp(16), dp(13), dp(16), dp(13)) })
         }
         if (row.childCount > 0) addView(row)
+    }
+
+    /** Al volver de Ajustes: dice si quedó activado o qué revisar. */
+    private fun verifyStep(key: String) {
+        val s = Phone.steps().firstOrNull { it.key == key } ?: return
+        when (s.check(this)) {
+            Phone.Status.OK -> {
+                Journal.add(this, "✓ Ajuste activado: ${s.title}")
+                Toast.makeText(this, "✓ ${s.title}: activado", Toast.LENGTH_SHORT).show()
+            }
+            Phone.Status.MISSING -> AlertDialog.Builder(this)
+                .setTitle("${s.title}: no está activado")
+                .setMessage("Todavía no quedó activado. Revisa:\n\n${s.fix}")
+                .setPositiveButton("Abrir otra vez") { _, _ -> checkingKey = s.key; s.open?.invoke(this) }
+                .setNegativeButton("Después", null).show()
+            Phone.Status.UNKNOWN -> if (!Store.mark(this, s.key)) AlertDialog.Builder(this)
+                .setTitle("¿Lo activaste?")
+                .setMessage("El teléfono no deja comprobar \"${s.title}\". ¿Quedó activado?\n\n${s.how}")
+                .setPositiveButton("Sí, quedó") { _, _ -> Store.setMark(this, s.key, true); render() }
+                .setNegativeButton("Todavía no", null).show()
+        }
+        render()
+    }
+
+    private fun topBar(title: String, subtitle: String?) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 0, 0, dp(14))
+        addView(Ui.text(context, "←", 22f, Ui.TEXT, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = Ui.rounded(Ui.CARD, dp(22).toFloat())
+            setOnClickListener { goHome() }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(context, title, 22f, bold = true))
+            if (subtitle != null) addView(Ui.text(context, subtitle, 13.5f, Ui.TEXT2))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
+    // =====================================================================
+    // HISTORIAL
+    // =====================================================================
+
+    private fun renderHistory() {
+        screen = Page.HISTORY
+        val entries = Journal.all(this)
+        page(bottom = {
+            addView(Ui.secondaryButton(context, "Borrar historial") {
+                AlertDialog.Builder(this@MainActivity).setTitle("¿Borrar el historial?")
+                    .setPositiveButton("Borrar") { _, _ -> Journal.clear(this@MainActivity); renderHistory() }
+                    .setNegativeButton("Cancelar", null).show()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }) {
+            addView(topBar("Historial", "Lo que hizo AutoClic mientras no mirabas"))
+            if (entries.isEmpty()) {
+                addView(Ui.text(context, "Todavía no hay nada. Aquí verás cuándo se inició, si reconectó, si reabrió el juego o si algo falló.",
+                    15f, Ui.TEXT2).apply { setPadding(dp(4), dp(8), dp(4), 0) })
+                return@page
+            }
+            entries.groupBy { it.day }.forEach { (day, list) ->
+                addView(Ui.text(context, dayLabel(day), 14f, Ui.TEXT2, bold = true).apply { setPadding(dp(4), dp(10), 0, dp(6)) })
+                addView(Ui.card(context).apply {
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                    list.forEachIndexed { i, e ->
+                        addView(LinearLayout(context).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            setPadding(0, dp(8), 0, dp(8))
+                            addView(Ui.text(context, e.time, 13.5f, Ui.TEXT2).apply {
+                                setTypeface(android.graphics.Typeface.MONOSPACE)
+                            }, LinearLayout.LayoutParams(dp(52), -2))
+                            val warn = e.text.startsWith("⚠") || e.text.startsWith("⛔") || e.text.startsWith("💥")
+                            addView(Ui.text(context, e.text, 14.5f, if (warn) Ui.RED else Ui.TEXT), LinearLayout.LayoutParams(0, -2, 1f))
+                        })
+                        if (i < list.size - 1) addView(View(context).apply { setBackgroundColor(Ui.LINE) }, LinearLayout.LayoutParams(-1, 1))
+                    }
+                })
+            }
+        }
+    }
+
+    private fun dayLabel(day: String): String {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val today = f.format(java.util.Date())
+        val yesterday = f.format(java.util.Date(System.currentTimeMillis() - 86_400_000L))
+        return when (day) { today -> "Hoy"; yesterday -> "Ayer"; else -> day.split("-").reversed().joinToString("/") }
+    }
+
+    // =====================================================================
+    // BIENVENIDA / ACERCA DE (uso responsable)
+    // =====================================================================
+
+    private fun renderWelcome(aboutOnly: Boolean = false) {
+        screen = Page.WELCOME
+        page(bottom = {
+            addView(Ui.primaryButton(context, if (aboutOnly) "Volver" else "Entendido, empezar") {
+                Store.setMark(context, "welcome", true); goHome()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }) {
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.gradient(Ui.ACCENT, Ui.ACCENT_DARK, dp(24).toFloat())
+                setPadding(dp(20), dp(22), dp(20), dp(22))
+                addView(Ui.text(context, "Bienvenido a AutoClic", 26f, Ui.WHITE, bold = true))
+                addView(Ui.text(context, "Toques automáticos para mantener activo a tu personaje.", 15f, Ui.WHITE_SOFT).apply { setPadding(0, dp(6), 0, 0) })
+            })
+            gap(14)
+            fun point(emoji: String, title: String, body: String) = addView(Ui.card(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(Ui.iconBubble(context, emoji, Ui.ACCENT_BG, 40))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(Ui.text(context, title, 16f, bold = true))
+                    addView(Ui.text(context, body, 14f, Ui.TEXT2).apply { setPadding(0, dp(3), 0, 0) })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            point("🧩", "Usa el permiso de accesibilidad",
+                "Lo necesita para tocar la pantalla donde tú elijas, saber si el juego sigue abierto, escribir tus comandos y reconocer la pantalla de desconexión.")
+            point("🔒", "Nada sale del teléfono",
+                "AutoClic no tiene permiso de internet. Tus perfiles, grabaciones, capturas e historial se quedan solo en este teléfono.")
+            point("✋", "Tú tienes el control",
+                "Solo hace lo que configuras, y puedes pausarla o detenerla cuando quieras desde el panel o la notificación.")
+            point("🤝", "Úsala con permiso",
+                "Está pensada para tus propios servidores o donde el anti-AFK esté permitido. Respeta las reglas de cada servidor: AutoClic no intenta esconderse de ningún sistema anti-trampas.")
+            gap(6)
+            addView(Ui.text(context, "Versión ${runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrDefault("")}",
+                12.5f, Ui.TEXT2).apply { gravity = Gravity.CENTER })
+        }
     }
 }

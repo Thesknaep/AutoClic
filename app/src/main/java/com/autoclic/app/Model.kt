@@ -66,7 +66,7 @@ class Profile(
     var keepScreenOn: Boolean = true,
     var dimScreen: Boolean = false,
     var takeControlMin: Int = 10,
-    // Posición de los círculos (x,y de la ventana), por nombre
+    // Posición de los círculos por nombre: [x, y] de la ventana y [ancho, alto] de la pantalla al guardarla
     var markers: MutableMap<String, IntArray> = mutableMapOf(),
 ) {
     val hasDcRef get() = dcRef.isNotEmpty() && dcRect.size == 4
@@ -116,7 +116,7 @@ class Profile(
         put("dcOn", dcOn); put("dcRef", dcRef); put("dcLand", dcLand); put("dcEverySec", dcEverySec); put("dcMin", dcMin)
         put("dcRect", JSONArray().also { a -> dcRect.forEach { a.put(it.toDouble()) } })
         put("keepScreenOn", keepScreenOn); put("dimScreen", dimScreen); put("takeControlMin", takeControlMin)
-        put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().put(v[0]).put(v[1])) } })
+        put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().also { a -> v.forEach { a.put(it) } }) } })
     }
 
     companion object {
@@ -165,7 +165,7 @@ class Profile(
                     val mo = o.optJSONObject("markers") ?: return@also
                     mo.keys().forEach { k ->
                         val a = mo.optJSONArray(k) ?: return@forEach
-                        m[k] = intArrayOf(a.optInt(0), a.optInt(1))
+                        m[k] = IntArray(a.length()) { a.optInt(it) }
                     }
                 },
             )
@@ -245,6 +245,14 @@ object Store {
     }
 
     fun delete(ctx: Context, id: String) = saveAll(ctx, all(ctx).filter { it.id != id })
+
+    /** Perfil que estaba funcionando (para reanudarlo si el sistema cierra la app). */
+    fun runningId(ctx: Context) = prefs(ctx).getString("running", "") ?: ""
+    fun setRunning(ctx: Context, id: String) = prefs(ctx).edit().putString("running", id).apply()
+
+    /** Tema: 0 = como el sistema, 1 = claro, 2 = oscuro. */
+    fun theme(ctx: Context) = prefs(ctx).getInt("theme", 0)
+    fun setTheme(ctx: Context, v: Int) = prefs(ctx).edit().putInt("theme", v).apply()
 
     /** Último perfil iniciado (para el botón grande de la pantalla principal). */
     fun lastId(ctx: Context) = prefs(ctx).getString("last", "") ?: ""

@@ -79,6 +79,9 @@ class GesturePlayer(private val svc: AccessibilityService, private val handler: 
     private var gen = 0
     var busy = false
         private set
+    /** Cuántas veces el sistema no aceptó o canceló un gesto (sirve para "Probar todo"). */
+    var failures = 0
+        private set
 
     fun cancel() { gen++; busy = false }
 
@@ -146,11 +149,12 @@ class GesturePlayer(private val svc: AccessibilityService, private val handler: 
                 svc.dispatchGesture(b.build(), object : AccessibilityService.GestureResultCallback() {
                     override fun onCompleted(d: GestureDescription?) = nextChunk.run()
                     override fun onCancelled(d: GestureDescription?) {
+                        failures++
                         prev.clear(); lastEnd.clear(); nextChunk.run()
                     }
                 }, null)
             }.getOrDefault(false)
-            if (!ok) { prev.clear(); lastEnd.clear(); handler.postDelayed({ chunk(chunkEnd) }, CHUNK) }
+            if (!ok) { failures++; prev.clear(); lastEnd.clear(); handler.postDelayed({ chunk(chunkEnd) }, CHUNK) }
         }
         chunk(tracks.minOf { it.start }.coerceAtLeast(0))
     }
