@@ -409,8 +409,15 @@ class ClickService : AccessibilityService() {
             if (joy == null) emptyList() else {
                 val r = dp(p.joySizeDp).toFloat()
                 val dur = if (s.randomDur) Random.nextInt(s.ms, s.msMax + 1) else s.ms
-                listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r, dur.toLong().coerceAtLeast(1000L),
-                    lapMs = Random.nextLong(3200, 4800), clockwise = Random.nextBoolean())))))
+                // Tamaño de la vuelta: empujar poco el joystick (camina despacio) y girarlo rápido hace
+                // que el personaje dé vueltas sobre su propio eje; empujar más y girar lento, un círculo grande.
+                val (push, lap) = when (s.circle) {
+                    0 -> 0.45f to Random.nextLong(800, 1200)
+                    1 -> 0.7f to Random.nextLong(1800, 2600)
+                    else -> 1f to Random.nextLong(3200, 4800)
+                }
+                listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r * push, dur.toLong().coerceAtLeast(1000L),
+                    lapMs = lap, clockwise = Random.nextBoolean())))))
             }
         }
         StepKind.TAP -> m(s.marker)?.let { pt ->

@@ -20,7 +20,7 @@ enum class Mode(val emoji: String, val title: String) {
 enum class StepKind(val emoji: String, val title: String) {
     CHAT("💬", "Escribir en el chat"),
     MOVE("🕹️", "Moverse"),
-    CIRCLE("🔄", "Caminar en círculos"),
+    CIRCLE("🔄", "Girar en círculos"),
     TAP("👆", "Tocar un botón"),
     REC("⏺️", "Reproducir grabación"),
 }
@@ -41,6 +41,7 @@ class RStep(
     var ms: Int = 2000,
     var marker: String = "",
     var msMax: Int = 0,               // moverse/círculos: si es mayor que ms, dura al azar entre ambos
+    var circle: Int = 0,              // 0 = girar en el mismo lugar, 1 = círculo pequeño, 2 = círculo grande
 ) {
     val randomDur get() = msMax > ms
     private fun durText() = if (randomDur) "${fmtDur(ms)} a ${fmtDur(msMax)}" else fmtDur(ms)
@@ -48,7 +49,7 @@ class RStep(
     fun label(): String = when (kind) {
         StepKind.CHAT -> "Escribir \"${text.ifBlank { "…" }}\""
         StepKind.MOVE -> "Moverse ${dir.arrow} ${durText()}"
-        StepKind.CIRCLE -> "Caminar en círculos ${durText()}"
+        StepKind.CIRCLE -> "${CIRCLE_NAMES[circle.coerceIn(0, 2)]} ${durText()}"
         StepKind.TAP -> "Tocar \"${markerTitle(marker)}\"" + if (ms > 0) " (mantener ${fmtMs(ms)})" else ""
         StepKind.REC -> "Reproducir la grabación"
     }
@@ -57,15 +58,16 @@ class RStep(
     fun waitText() = if (randomWait) "${fmtInterval(waitSec)} a ${fmtInterval(waitMaxSec)} (al azar)" else fmtInterval(waitSec)
 
     fun toJson(): JSONObject = JSONObject().put("kind", kind.name).put("waitSec", waitSec).put("waitMaxSec", waitMaxSec).put("text", text)
-        .put("dir", dir.name).put("ms", ms).put("marker", marker).put("msMax", msMax)
+        .put("dir", dir.name).put("ms", ms).put("marker", marker).put("msMax", msMax).put("circle", circle)
 
     companion object {
         fun fromJson(o: JSONObject) = RStep(
             kind = runCatching { StepKind.valueOf(o.optString("kind")) }.getOrDefault(StepKind.CHAT),
             waitSec = o.optInt("waitSec", 300), waitMaxSec = o.optInt("waitMaxSec", 0), text = o.optString("text"),
             dir = runCatching { Dir.valueOf(o.optString("dir")) }.getOrDefault(Dir.LEFT),
-            ms = o.optInt("ms", 2000), marker = o.optString("marker"), msMax = o.optInt("msMax", 0),
+            ms = o.optInt("ms", 2000), marker = o.optString("marker"), msMax = o.optInt("msMax", 0), circle = o.optInt("circle", 0),
         )
+        val CIRCLE_NAMES = listOf("Girar en el mismo lugar", "Círculo pequeño", "Círculo grande")
         fun markerTitle(m: String) = if (m.startsWith("tap")) "Botón ${m.removePrefix("tap")}" else m
     }
 }

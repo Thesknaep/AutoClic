@@ -1197,7 +1197,7 @@ class MainActivity : Activity() {
                 when (st.kind) {
                     StepKind.TAP -> { st.marker = p.newTapMarker(); st.ms = 0 }
                     StepKind.MOVE -> st.ms = 2000
-                    StepKind.CIRCLE -> st.ms = 8000
+                    StepKind.CIRCLE -> { st.ms = 8000; st.circle = 0 }
                     else -> {}
                 }
                 if (p.routine.isEmpty()) st.waitSec = 60
@@ -1233,6 +1233,7 @@ class MainActivity : Activity() {
         var text: EditText? = null
         var durSec: EditText? = null
         var durMax: EditText? = null
+        var chosenCircle = st.circle
         var dir = st.dir
         when (st.kind) {
             StepKind.CHAT -> {
@@ -1265,7 +1266,19 @@ class MainActivity : Activity() {
                 durSec = num(st.ms / 1000, "8"); box.addView(row(durSec to "segundos"))
                 box.addView(Ui.text(this, "Al azar hasta (opcional):", 13.5f, Ui.TEXT2).apply { setPadding(0, dp(8), 0, dp(4)) })
                 durMax = num(if (st.randomDur) st.msMax / 1000 else 0, "—"); box.addView(row(durMax!! to "segundos"))
-                box.addView(Ui.text(this, "Ej.: 120 y hasta 180 → camina entre 2 y 3 minutos. Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
+                box.addView(sub("Tamaño de la vuelta"))
+                val sizes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                fun drawSizes() {
+                    sizes.removeAllViews()
+                    RStep.CIRCLE_NAMES.forEachIndexed { i, n ->
+                        sizes.addView(Ui.chip(this, n, chosenCircle == i) { chosenCircle = i; drawSizes() }.apply {
+                            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+                        })
+                    }
+                }
+                drawSizes(); box.addView(sizes)
+                box.addView(Ui.text(this, "\"Girar en el mismo lugar\": el personaje da vueltas sobre su propio eje. Si en tu juego se desplaza un poco, prueba con \"Círculo pequeño\". Ej.: 120 y hasta 180 → gira entre 2 y 3 minutos. Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
                     12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
             }
             StepKind.TAP -> {
@@ -1294,6 +1307,7 @@ class MainActivity : Activity() {
                     }
                 }
                 st.dir = dir
+                st.circle = chosenCircle
                 durMax?.let {
                     val mx = (it.text.toString().toIntOrNull() ?: 0).coerceAtMost(600) * 1000
                     st.msMax = if (mx > st.ms) mx else 0
