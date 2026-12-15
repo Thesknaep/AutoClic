@@ -77,7 +77,8 @@ class ClickService : AccessibilityService() {
     private var dotView: View? = null
 
     // Detección de desconexión
-    private var dcRefCache: Vision.Ref? = null
+    private var dcRefs: List<Pair<DcScreen, Vision.Ref>> = emptyList()
+    private var dcHitId = ""
     private var dcNextAt = 0L
     private var dcHits = 0
     private var dcBusy = false
@@ -201,7 +202,7 @@ class ClickService : AccessibilityService() {
         testReport = ""
         Store.setRunning(this, p.id)
         Journal.add(this, "▶ Iniciado \"${p.name}\" (cada ${fmtInterval(p.intervalSec)})")
-        dcRefCache = if (p.dcOn && p.hasDcRef) Vision.decode(p.dcRef) else null
+        dcRefs = if (p.dcOn) refsOf(p) else emptyList()
         dcHits = 0; dcFailNotified = false
         dcNextAt = now() + 10_000
         if (p.dcOn && !p.hasDcRef) toast("Detección de desconexión: falta marcar la pantalla (📸)")
@@ -300,7 +301,7 @@ class ClickService : AccessibilityService() {
             if (t >= healthNextAt) { healthNextAt = t + 30_000; checkHealth(p, screenOn) }
 
             // Revisar cada cierto tiempo si el servidor te desconectó.
-            if (state == State.WAITING && screenOn && dcRefCache != null && !dcBusy && t >= dcNextAt) {
+            if (state == State.WAITING && screenOn && dcRefs.isNotEmpty() && !dcBusy && t >= dcNextAt) {
                 dcNextAt = t + p.dcEverySec * 1000L
                 checkDisconnect(p)
             }
@@ -604,16 +605,16 @@ class ClickService : AccessibilityService() {
             setMarkersVisible(true)
             buildPanel()
         }
-        val ref = if (p.dcOn && p.hasDcRef) Vision.decode(p.dcRef) else null
-        if (ref == null || !Screen.canGrab()) {
+        val refs = if (p.dcOn) refsOf(p) else emptyList()
+        if (refs.isEmpty() || !Screen.canGrab()) {
             if (p.dcOn && !p.hasDcRef) results += "⚠ Desconexión: falta marcar la pantalla (📸)"
             done(); return
         }
-        measure(p, ref) { sim ->
+        measure(refs) { sc, sim ->
             results += when {
                 sim < 0 -> "⚠ Detección: no pude sacar captura"
-                sim >= p.dcMin -> "📡 Detección: parecido $sim % → diría DESCONECTADO"
-                else -> "✓ Detección: parecido $sim % → conectado"
+                sim >= p.dcMin && sc != null -> "📡 Detección: se parece $sim % a \"${sc.name}\" → haría: ${sc.action.label}"
+                else -> "✓ Detección: ninguna pantalla marcada (máx. $sim %)"
             }
             done()
         }
@@ -630,54 +631,85 @@ class ClickService : AccessibilityService() {
         }, 150)
     }
 
-    /** Parecido (0..100) entre la pantalla actual y la de desconexión, o -1 si no se pudo medir. */
-    private fun measure(p: Profile, ref: Vision.Ref, cb: (Int) -> Unit) {
+    private fun refsOf(p: Profile) = p.dcScreens.mapNotNull { sc -> Vision.decode(sc.ref)?.let { sc to it } }
+
+    /**
+     * Saca una captura y la compara con todas las pantallas marcadas.
+     * Devuelve la más parecida y su parecido (0..100), o (null, -1) si no se pudo capturar.
+     */
+    private fun measure(refs: List<Pair<DcScreen, Vision.Ref>>, cb: (DcScreen?, Int) -> Unit) {
         grabClean { bmp ->
-            if (bmp == null) { cb(-1); return@grabClean }
-            val r = p.dcRectF()
-            // Si la captura guardada era horizontal y ahora la pantalla está vertical (o al revés), no se compara.
-            if ((bmp.width > bmp.height) != p.dcLand) { cb(0); return@grabClean }
-            cb(Vision.similarity(ref, Vision.thumb(bmp, r, ref.w, ref.h)))
+            if (bmp == null) { cb(null, -1); return@grabClean }
+            val land = bmp.width > bmp.height
+            var best: DcScreen? = null; var bestSim = 0
+            for ((sc, ref) in refs) {
+                // Si la captura guardada era horizontal y ahora la pantalla está vertical (o al revés), no se compara.
+                if (sc.land != land) continue
+                val sim = Vision.similarity(ref, Vision.thumb(bmp, sc.rectF(), ref.w, ref.h))
+                if (sim > bestSim) { bestSim = sim; best = sc }
+            }
+            cb(best, bestSim)
         }
     }
 
     private fun checkDisconnect(p: Profile) {
-        val ref = dcRefCache ?: return
+        val refs = dcRefs
+        if (refs.isEmpty()) return
         if (p.gamePkg.isNotEmpty() && foregroundPkg() != p.gamePkg) return
         if (!Screen.canGrab()) {
             if (!dcFailNotified) { dcFailNotified = true; issue("Sin permiso de captura: inicia el perfil desde la app") }
             return
         }
         dcBusy = true
-        measure(p, ref) { sim ->
+        measure(refs) { sc, sim ->
             dcBusy = false
             if (profile !== p || state != State.WAITING) return@measure
             if (sim < 0) {
                 if (!dcFailNotified) { dcFailNotified = true; issue("No pude revisar la pantalla") }
                 return@measure
             }
-            if (sim >= p.dcMin) {
-                dcHits++
-                if (dcHits >= 2) { dcHits = 0; reconnectNow(p) }
-                else dcNextAt = now() + 4000   // confirma de nuevo en 4 s para no equivocarse
+            if (sc != null && sim >= p.dcMin) {
+                // Debe verse la MISMA pantalla dos veces seguidas (4 s entre ambas) para no equivocarse.
+                dcHits = if (sc.id == dcHitId) dcHits + 1 else 1
+                dcHitId = sc.id
+                if (dcHits >= 2) { dcHits = 0; dcHitId = ""; onScreenSeen(p, sc, sim) }
+                else dcNextAt = now() + 4000
             } else {
-                dcHits = 0
+                dcHits = 0; dcHitId = ""
                 if (dcStreak > 0) { Journal.add(this, "✓ Conectado de nuevo"); dcStreak = 0 }
             }
         }
     }
 
-    private fun reconnectNow(p: Profile) {
+    /** Se confirmó una pantalla marcada: hace lo que el usuario eligió para ella. */
+    private fun onScreenSeen(p: Profile, sc: DcScreen, sim: Int) {
+        when (sc.action) {
+            DcAction.RECONNECT -> reconnectNow(p, sc)
+            DcAction.STOP -> {
+                Journal.add(this, "⛔ Apareció \"${sc.name}\" ($sim %): me detuve")
+                Alerts.notify(this, "AutoClic se detuvo: ${sc.name}", "Vio la pantalla \"${sc.name}\" y se detuvo como pediste. Revisa el juego.")
+                stopToSetup()
+                toast("Se detuvo: apareció \"${sc.name}\"")
+            }
+            DcAction.ALERT -> {
+                Journal.add(this, "🔔 Apareció \"${sc.name}\" ($sim %)")
+                Alerts.notify(this, "AutoClic: ${sc.name}", "Apareció la pantalla \"${sc.name}\". AutoClic sigue funcionando.")
+                dcNextAt = now() + 5 * 60_000L   // no repetir el aviso enseguida
+            }
+        }
+    }
+
+    private fun reconnectNow(p: Profile, sc: DcScreen) {
         cancelCycle()
         reconnects++; dcStreak++
-        Journal.add(this, "📡 Desconexión detectada (intento $dcStreak)")
+        Journal.add(this, "📡 Apareció \"${sc.name}\": reconectando (intento $dcStreak)")
         if (p.reconnect.isEmpty()) {
             issue("Te desconectaron, pero no grabaste la reconexión (🔁)")
             Journal.add(this, "⚠ No hay toques de reconexión grabados")
             dcNextAt = now() + 120_000; return
         }
         if (dcStreak > 5) {
-            dcRefCache = null
+            dcRefs = emptyList()
             Journal.add(this, "⚠ Dejé de reconectar: 5 intentos seguidos sin éxito")
             Alerts.notify(this, "AutoClic no pudo reconectar", "Lo intentó 5 veces seguidas. Revisa el servidor o la grabación de reconexión (🔁).")
             issue("No pude reconectar tras 5 intentos"); return
@@ -709,9 +741,8 @@ class ClickService : AccessibilityService() {
 
     private fun openPicker(p: Profile, bmp: android.graphics.Bitmap) {
         panel?.let { it.visibility = View.GONE; setTouchable(it, panelParams, false) }
-        val initial = if (p.hasDcRef) p.dcRectF() else null
-        val v = RegionPickerView.screen(this, bmp, initial, onSave = { r ->
-            saveReference(p, bmp, r)
+        val v = RegionPickerView.screen(this, bmp, null, onSave = { r, action ->
+            saveReference(p, bmp, r, action)
             closePicker(); backFromPicker()
         }, onCancel = { closePicker(); backFromPicker() })
         val lp = WindowManager.LayoutParams(
@@ -725,10 +756,12 @@ class ClickService : AccessibilityService() {
         picker = v
     }
 
-    private fun saveReference(p: Profile, bmp: android.graphics.Bitmap, r: android.graphics.RectF) {
-        Vision.applyTo(p, bmp, r)
+    private fun saveReference(p: Profile, bmp: android.graphics.Bitmap, r: android.graphics.RectF, action: DcAction) {
+        val sc = Vision.addTo(p, bmp, r, action)
         Store.save(this, p)
-        toast("Listo. Ahora la app reconoce esa pantalla.")
+        if (isRunning || state == State.SETUP) dcRefs = if (p.dcOn) refsOf(p) else emptyList()
+        Journal.add(this, "📸 Pantalla marcada: \"${sc.name}\" → ${action.label}")
+        toast("Listo: \"${sc.name}\" → ${action.label}. Cámbiala o bórrala en el editor.")
     }
 
     private fun closePicker() {
@@ -745,14 +778,15 @@ class ClickService : AccessibilityService() {
     /** Botón 🔍: dice qué tan parecida está la pantalla ahora a la de desconexión. */
     private fun testDetection() {
         val p = profile ?: return
-        val ref = (if (p.hasDcRef) Vision.decode(p.dcRef) else null) ?: run { toast("Primero marca la pantalla con 📸"); return }
+        val refs = refsOf(p)
+        if (refs.isEmpty()) { toast("Primero marca una pantalla con 📸"); return }
         setMarkersVisible(false)
-        measure(p, ref) { sim ->
+        measure(refs) { sc, sim ->
             setMarkersVisible(true)
             when {
                 sim < 0 -> toast("No pude sacar la captura")
-                sim >= p.dcMin -> toast("Parecido $sim % → la app diría: DESCONECTADO")
-                else -> toast("Parecido $sim % → la app diría: conectado (necesita ${p.dcMin} %)")
+                sc != null && sim >= p.dcMin -> toast("Se parece $sim % a \"${sc.name}\" → haría: ${sc.action.label}")
+                else -> toast("Ninguna pantalla marcada (la más parecida: $sim %, necesita ${p.dcMin} %)")
             }
         }
     }
@@ -837,7 +871,7 @@ class ClickService : AccessibilityService() {
                 extras += Ui.pillButton(this, label, Ui.PANEL_BTN, small = true) { openRecorder(true) }
             }
             if (p.dcOn) {
-                extras += Ui.pillButton(this, if (p.hasDcRef) "📸 Desconexión ✓" else "📸 Marcar desconexión", Ui.PANEL_BTN, small = true) { captureReference() }
+                extras += Ui.pillButton(this, if (p.hasDcRef) "📸 Marcar otra (${p.dcScreens.size})" else "📸 Marcar pantalla", Ui.PANEL_BTN, small = true) { captureReference() }
                 if (p.hasDcRef) extras += Ui.pillButton(this, "🔍 Probar", Ui.PANEL_BTN, small = true) { testDetection() }
             }
             if (extras.isNotEmpty()) {

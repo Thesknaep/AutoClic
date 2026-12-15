@@ -57,9 +57,7 @@ class Profile(
     var reconnect: List<Group> = emptyList(),
     // Detectar desconexión del servidor (comparando una zona de la pantalla)
     var dcOn: Boolean = false,
-    var dcRect: FloatArray = floatArrayOf(),   // l, t, r, b (0..1) o vacío
-    var dcRef: String = "",                    // miniatura guardada (Vision.encode)
-    var dcLand: Boolean = true,                // la captura guardada era horizontal
+    var dcScreens: MutableList<DcScreen> = mutableListOf(),   // pantallas marcadas, cada una con su acción
     var dcEverySec: Int = 20,
     var dcMin: Int = 80,                       // parecido mínimo (%) para decir "desconectado"
     // Pantalla
@@ -69,8 +67,7 @@ class Profile(
     // Posición de los círculos por nombre: [x, y] de la ventana y [ancho, alto] de la pantalla al guardarla
     var markers: MutableMap<String, IntArray> = mutableMapOf(),
 ) {
-    val hasDcRef get() = dcRef.isNotEmpty() && dcRect.size == 4
-    fun dcRectF() = android.graphics.RectF(dcRect[0], dcRect[1], dcRect[2], dcRect[3])
+    val hasDcRef get() = dcScreens.isNotEmpty()
 
     val commandList get() = commands.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -113,8 +110,8 @@ class Profile(
         put("gamePkg", gamePkg); put("gameLabel", gameLabel); put("reopen", reopen)
         put("reopenAfterMin", reopenAfterMin); put("reconnectWaitSec", reconnectWaitSec)
         put("reconnect", groupsToJson(reconnect))
-        put("dcOn", dcOn); put("dcRef", dcRef); put("dcLand", dcLand); put("dcEverySec", dcEverySec); put("dcMin", dcMin)
-        put("dcRect", JSONArray().also { a -> dcRect.forEach { a.put(it.toDouble()) } })
+        put("dcOn", dcOn); put("dcEverySec", dcEverySec); put("dcMin", dcMin)
+        put("dcScreens", JSONArray().also { a -> dcScreens.forEach { a.put(it.toJson()) } })
         put("keepScreenOn", keepScreenOn); put("dimScreen", dimScreen); put("takeControlMin", takeControlMin)
         put("markers", JSONObject().also { m -> markers.forEach { (k, v) -> m.put(k, JSONArray().also { a -> v.forEach { a.put(it) } }) } })
     }
@@ -153,9 +150,7 @@ class Profile(
                 reconnectWaitSec = o.optInt("reconnectWaitSec", d.reconnectWaitSec),
                 reconnect = groupsFromJson(o.optJSONArray("reconnect")),
                 dcOn = o.optBoolean("dcOn", d.dcOn),
-                dcRect = o.optJSONArray("dcRect")?.let { a -> FloatArray(a.length()) { a.optDouble(it).toFloat() } } ?: floatArrayOf(),
-                dcRef = o.optString("dcRef", ""),
-                dcLand = o.optBoolean("dcLand", d.dcLand),
+                dcScreens = DcScreen.listFrom(o),
                 dcEverySec = o.optInt("dcEverySec", d.dcEverySec),
                 dcMin = o.optInt("dcMin", d.dcMin),
                 keepScreenOn = o.optBoolean("keepScreenOn", d.keepScreenOn),
@@ -212,6 +207,51 @@ class Profile(
     }
 }
 
+/** Qué hacer cuando aparece una pantalla marcada. */
+enum class DcAction(val emoji: String, val label: String, val desc: String) {
+    RECONNECT("🔁", "Reconectar", "Repite tus toques de reconexión"),
+    STOP("⛔", "Detener y avisar", "Para todo y te avisa (ej. baneo o expulsión)"),
+    ALERT("🔔", "Solo avisar", "Te avisa y sigue funcionando"),
+}
+
+/** Una pantalla marcada (desconexión, expulsión, baneo…) y qué hacer al verla. */
+class DcScreen(
+    var id: String = UUID.randomUUID().toString(),
+    var name: String = "Desconexión",
+    var rect: FloatArray = floatArrayOf(0f, 0f, 1f, 1f),  // zona l, t, r, b (0..1)
+    var ref: String = "",                                 // miniatura (Vision.encode)
+    var land: Boolean = true,                             // la captura era horizontal
+    var action: DcAction = DcAction.RECONNECT,
+) {
+    fun rectF() = android.graphics.RectF(rect[0], rect[1], rect[2], rect[3])
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("ref", ref).put("land", land)
+        .put("action", action.name).put("rect", JSONArray().also { a -> rect.forEach { a.put(it.toDouble()) } })
+
+    companion object {
+        fun fromJson(o: JSONObject): DcScreen? {
+            val r = o.optJSONArray("rect") ?: return null
+            if (r.length() != 4 || o.optString("ref").isEmpty()) return null
+            return DcScreen(o.optString("id", UUID.randomUUID().toString()), o.optString("name", "Pantalla"),
+                FloatArray(4) { r.optDouble(it).toFloat() }, o.optString("ref"), o.optBoolean("land", true),
+                runCatching { DcAction.valueOf(o.optString("action")) }.getOrDefault(DcAction.RECONNECT))
+        }
+
+        /** Lee la lista; si el perfil es de la versión 2.1/2.2 (una sola pantalla), la convierte. */
+        fun listFrom(o: JSONObject): MutableList<DcScreen> {
+            o.optJSONArray("dcScreens")?.let { a ->
+                return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { fromJson(it) } }.toMutableList()
+            }
+            val ref = o.optString("dcRef", ""); val r = o.optJSONArray("dcRect")
+            if (ref.isNotEmpty() && r != null && r.length() == 4) {
+                return mutableListOf(DcScreen(name = "Desconexión", rect = FloatArray(4) { r.optDouble(it).toFloat() },
+                    ref = ref, land = o.optBoolean("dcLand", true)))
+            }
+            return mutableListOf()
+        }
+    }
+}
+
 fun fmtInterval(sec: Int): String = when {
     sec < 60 -> "$sec s"
     sec < 3600 -> if (sec % 60 == 0) "${sec / 60} min" else "${sec / 60} min ${sec % 60} s"
@@ -245,6 +285,19 @@ object Store {
     }
 
     fun delete(ctx: Context, id: String) = saveAll(ctx, all(ctx).filter { it.id != id })
+
+    /** Archivo para pasar perfiles a otro teléfono (incluye círculos, grabaciones y pantallas marcadas). */
+    fun exportJson(list: List<Profile>): String = JSONObject()
+        .put("app", "AutoClic").put("format", 1)
+        .put("profiles", JSONArray().also { a -> list.forEach { a.put(it.toJson()) } })
+        .toString(2)
+
+    fun parseExport(text: String): List<Profile> {
+        val o = JSONObject(text)
+        if (o.optString("app") != "AutoClic") return emptyList()
+        val a = o.optJSONArray("profiles") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { runCatching { Profile.fromJson(it) }.getOrNull() } }
+    }
 
     /** Perfil que estaba funcionando (para reanudarlo si el sistema cierra la app). */
     fun runningId(ctx: Context) = prefs(ctx).getString("running", "") ?: ""

@@ -8,3 +8,6 @@ local.properties
 captures/
 .kotlin/
 *.apk
+*.jks
+*.keystore
+keystore.properties

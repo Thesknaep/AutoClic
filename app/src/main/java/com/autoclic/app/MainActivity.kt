@@ -47,6 +47,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_CAPTURE = 41
         private const val REQ_IMAGE = 42
+        private const val REQ_EXPORT = 43
+        private const val REQ_IMPORT = 44
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,6 +170,9 @@ class MainActivity : Activity() {
             if (profiles.isEmpty()) {
                 addView(Ui.text(context, "Aún no tienes perfiles. ¿Qué quieres hacer?", 15f, Ui.TEXT2).apply { setPadding(dp(4), 0, 0, dp(10)) })
                 templates().forEach { (mode, title, desc) -> addView(templateCard(mode, title, desc)) }
+                addView(Ui.text(context, "📥  ¿Ya tenías perfiles? Impórtalos desde un archivo", 14f, Ui.ACCENT, bold = true).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)); setOnClickListener { askImport() }
+                })
             } else {
                 profiles.forEach { addView(profileCard(it, it.id == last?.id)) }
                 addView(Ui.text(context, "Toca un perfil para cambiarlo · mantén presionado para más opciones", 12.5f, Ui.TEXT2).apply {
@@ -230,14 +235,17 @@ class MainActivity : Activity() {
     private fun settingsMenu() {
         val themes = arrayOf("Como el sistema", "Claro", "Oscuro")
         AlertDialog.Builder(this).setTitle("Ajustes")
-            .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}", "ℹ️  Acerca de AutoClic")) { _, i ->
+            .setItems(arrayOf("🌓  Tema: ${themes[Store.theme(this)]}", "🕘  Historial", "📱  Prepara tu ${Phone.brandName}",
+                "📤  Exportar perfiles", "📥  Importar perfiles", "ℹ️  Acerca de AutoClic")) { _, i ->
                 when (i) {
+                    3 -> askExport()
+                    4 -> askImport()
+                    5 -> renderWelcome(aboutOnly = true)
                     0 -> AlertDialog.Builder(this).setTitle("Tema")
                         .setSingleChoiceItems(themes, Store.theme(this)) { d, t -> Store.setTheme(this, t); d.dismiss(); recreate() }
                         .show()
                     1 -> renderHistory()
                     2 -> renderSetup()
-                    3 -> renderWelcome(aboutOnly = true)
                 }
             }.show()
     }
@@ -409,12 +417,64 @@ class MainActivity : Activity() {
                     launch(p)
                 }
             }
+            REQ_EXPORT -> data?.data?.takeIf { resultCode == RESULT_OK }?.let { exportTo(it) }
+            REQ_IMPORT -> data?.data?.takeIf { resultCode == RESULT_OK }?.let { importFrom(it) }
             REQ_IMAGE -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) pickingBmp = loadBitmap(uri)
                 if (resultCode == RESULT_OK && pickingBmp == null) Toast.makeText(this, "No pude abrir esa imagen", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    // ---------------- Exportar / importar ----------------
+
+    private fun askExport() {
+        if (Store.all(this).isEmpty()) { Toast.makeText(this, "No tienes perfiles para exportar", Toast.LENGTH_SHORT).show(); return }
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json").putExtra(Intent.EXTRA_TITLE, "autoclic-perfiles-$day.json")
+        @Suppress("DEPRECATION") runCatching { startActivityForResult(i, REQ_EXPORT) }
+    }
+
+    private fun askImport() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        @Suppress("DEPRECATION") runCatching { startActivityForResult(i, REQ_IMPORT) }
+    }
+
+    private fun exportTo(uri: Uri) {
+        val list = Store.all(this)
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Store.exportJson(list).toByteArray()) }
+        }.isSuccess
+        if (ok) Journal.add(this, "📤 Exportados ${list.size} perfiles")
+        Toast.makeText(this, if (ok) "✓ ${list.size} perfiles guardados en el archivo" else "No pude guardar el archivo", Toast.LENGTH_LONG).show()
+    }
+
+    private fun importFrom(uri: Uri) {
+        val incoming = runCatching {
+            Store.parseExport(contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) })
+        }.getOrNull()
+        if (incoming.isNullOrEmpty()) {
+            Toast.makeText(this, "Ese archivo no tiene perfiles de AutoClic", Toast.LENGTH_LONG).show(); return
+        }
+        val mine = Store.all(this).map { it.id }.toSet()
+        val repeated = incoming.count { it.id in mine }
+        fun save(replace: Boolean) {
+            incoming.forEach { pr ->
+                if (pr.id in mine && !replace) { pr.id = java.util.UUID.randomUUID().toString(); pr.name = "${pr.name} (importado)" }
+                Store.save(this, pr)
+            }
+            Journal.add(this, "📥 Importados ${incoming.size} perfiles")
+            Toast.makeText(this, "✓ ${incoming.size} perfiles importados", Toast.LENGTH_LONG).show()
+            goHome()
+        }
+        if (repeated == 0) { save(false); return }
+        AlertDialog.Builder(this).setTitle("Importar ${incoming.size} perfiles")
+            .setMessage("$repeated ya existen en este teléfono. ¿Qué hago con ellos?")
+            .setPositiveButton("Reemplazarlos") { _, _ -> save(true) }
+            .setNegativeButton("Guardar como copia") { _, _ -> save(false) }
+            .setNeutralButton("Cancelar", null).show()
     }
 
     private fun loadBitmap(uri: Uri): Bitmap? = runCatching {
@@ -658,11 +718,14 @@ class MainActivity : Activity() {
     }
 
     private fun disconnectOptions(b: LinearLayout, p: Profile) {
-        b.addView(Ui.text(this, if (p.hasDcRef) "✓ Pantalla de desconexión marcada" else "Falta mostrarle cómo se ve la desconexión",
-            14f, if (p.hasDcRef) Ui.GREEN else Ui.ORANGE, bold = true).apply { setPadding(0, dp(2), 0, dp(6)) })
-        b.addView(Ui.text(this, "Dos formas: en el juego, cuando salga el mensaje, toca 📸 en el panel. O elige aquí una captura que ya tengas.",
+        if (!p.hasDcRef) b.addView(Ui.text(this, "Falta mostrarle cómo se ve la desconexión", 14f, Ui.ORANGE, bold = true)
+            .apply { setPadding(0, dp(2), 0, dp(6)) })
+        b.addView(Ui.text(this, "Marca cada pantalla que quieras que reconozca y qué hacer al verla. Ej.: \"Server closed the connection\" → Reconectar; \"You are banned\" → Detener y avisar.",
             13.5f, Ui.TEXT2).apply { setPadding(0, 0, 0, dp(10)) })
-        b.addView(Ui.secondaryButton(this, "🖼  Elegir captura de la galería") {
+        p.dcScreens.forEach { sc -> b.addView(screenRow(p, sc)) }
+        b.addView(Ui.text(this, "Para agregar: en el juego, cuando salga la pantalla, toca 📸 en el panel. O elige una captura que ya tengas:",
+            13f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, dp(8)) })
+        b.addView(Ui.secondaryButton(this, "🖼  Agregar desde la galería") {
             collect(p)
             val i = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
             @Suppress("DEPRECATION") runCatching { startActivityForResult(Intent.createChooser(i, "Elige la captura"), REQ_IMAGE) }
@@ -678,12 +741,57 @@ class MainActivity : Activity() {
             12.5f, Ui.TEXT2).apply { setPadding(0, dp(10), 0, 0) })
     }
 
+    /** Una pantalla marcada: nombre, acción (tocar para cambiar) y borrar. */
+    private fun screenRow(p: Profile, sc: DcScreen) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = Ui.rounded(Ui.CARD, dp(14).toFloat())
+        setPadding(dp(10), dp(8), dp(6), dp(8))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+        addView(Ui.iconBubble(context, sc.action.emoji, Ui.BG, 34).apply { (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(Ui.text(context, sc.name, 15f, bold = true))
+            addView(Ui.text(context, "Al verla: ${sc.action.label} · tocar para cambiar", 12.5f, Ui.TEXT2))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(Ui.text(context, "🗑", 18f).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("¿Borrar \"${sc.name}\"?")
+                    .setPositiveButton("Borrar") { _, _ -> p.dcScreens.remove(sc); rerender() }
+                    .setNegativeButton("Cancelar", null).show()
+            }
+        })
+        setOnClickListener { editScreen(sc) }
+    }
+
+    private fun editScreen(sc: DcScreen) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        val name = EditText(this).apply { setText(sc.name); setSingleLine(); hint = "Nombre (ej. Baneo)" }
+        box.addView(name)
+        var chosen = sc.action
+        val acts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, 0) }
+        fun draw() {
+            acts.removeAllViews()
+            DcAction.entries.forEach { a ->
+                acts.addView(Ui.chip(this, "${a.emoji}  ${a.label} — ${a.desc}", a == chosen) { chosen = a; draw() }.apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+                })
+            }
+        }
+        draw(); box.addView(acts)
+        AlertDialog.Builder(this).setTitle("Pantalla marcada").setView(box)
+            .setPositiveButton("Listo") { _, _ ->
+                sc.name = name.text.toString().trim().ifEmpty { sc.name }; sc.action = chosen; rerender()
+            }.setNegativeButton("Cancelar", null).show()
+    }
+
     /** Marcar la zona sobre una captura elegida de la galería. */
     private fun renderPicker(p: Profile, bmp: Bitmap) {
-        val v = RegionPickerView.screen(this, bmp, if (p.hasDcRef) p.dcRectF() else null, onSave = { r ->
-            Vision.applyTo(p, bmp, r)
+        val v = RegionPickerView.screen(this, bmp, null, onSave = { r, action ->
+            val sc = Vision.addTo(p, bmp, r, action)
             pickingBmp = null
-            Toast.makeText(this, "Listo. Toca Guardar para conservarlo.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Listo: \"${sc.name}\". Toca Guardar para conservarlo.", Toast.LENGTH_SHORT).show()
             renderEditor(p, keepScroll = true)
         }, onCancel = { pickingBmp = null; renderEditor(p, keepScroll = true) })
         setContentView(FrameLayout(this).apply { fitsSystemWindows = true; setBackgroundColor(android.graphics.Color.BLACK); addView(v) })

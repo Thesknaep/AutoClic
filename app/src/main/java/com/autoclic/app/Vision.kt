@@ -73,12 +73,19 @@ object Vision {
         return (byShape * 0.8 + byTone * 0.2).toInt()
     }
 
-    /** Guarda en el perfil la zona elegida de la captura como "pantalla de desconexión". */
-    fun applyTo(p: Profile, bmp: Bitmap, r: RectF) {
-        p.dcRect = floatArrayOf(r.left, r.top, r.right, r.bottom)
-        p.dcRef = encode(thumb(bmp, r))
-        p.dcLand = bmp.width > bmp.height
+    /** Agrega al perfil la zona elegida como pantalla marcada, con su acción. */
+    fun addTo(p: Profile, bmp: Bitmap, r: RectF, action: DcAction): DcScreen {
+        val n = p.dcScreens.size + 1
+        val name = when (action) {
+            DcAction.RECONNECT -> if (p.dcScreens.none { it.action == DcAction.RECONNECT }) "Desconexión" else "Desconexión $n"
+            DcAction.STOP -> "Expulsión o baneo"
+            DcAction.ALERT -> "Aviso $n"
+        }
+        val sc = DcScreen(name = name, rect = floatArrayOf(r.left, r.top, r.right, r.bottom),
+            ref = encode(thumb(bmp, r)), land = bmp.width > bmp.height, action = action)
+        p.dcScreens.add(sc)
         p.dcOn = true
+        return sc
     }
 
     fun encode(r: Ref) = "${r.w},${r.h},${Base64.encodeToString(r.px, Base64.NO_WRAP)}"
@@ -174,8 +181,9 @@ class RegionPickerView(ctx: Context, private val bmp: Bitmap, initial: RectF?) :
 
     companion object {
         /** Pantalla completa: captura + barra con instrucciones y botones. */
-        fun screen(ctx: Context, bmp: Bitmap, initial: RectF?, onSave: (RectF) -> Unit, onCancel: () -> Unit): FrameLayout {
+        fun screen(ctx: Context, bmp: Bitmap, initial: RectF?, onSave: (RectF, DcAction) -> Unit, onCancel: () -> Unit): FrameLayout {
             val picker = RegionPickerView(ctx, bmp, initial)
+            var action = DcAction.RECONNECT
             lateinit var barRef: View
             return FrameLayout(ctx).apply {
                 addView(picker, FrameLayout.LayoutParams(-1, -1))
@@ -184,17 +192,29 @@ class RegionPickerView(ctx: Context, private val bmp: Bitmap, initial: RectF?) :
                     background = Ui.rounded(Ui.PANEL_BG, Ui.dp(ctx, 20).toFloat())
                     val p = Ui.dp(ctx, 12); setPadding(p + 2, p, p + 2, p)
                     addView(TextView(ctx).apply {
-                        text = "Marca el mensaje de desconexión"
+                        text = "Marca el mensaje y elige qué hacer"
                         setTextColor(Color.WHITE); textSize = 15f; setTypeface(typeface, android.graphics.Typeface.BOLD)
                     })
                     addView(TextView(ctx).apply {
-                        text = "Encierra con el dedo algo que SOLO salga al desconectarte (el texto o el botón \"Reconectar\")."
+                        text = "Encierra con el dedo algo que SOLO salga en esa pantalla (el texto o un botón). Cuando la vea:"
                         setTextColor(Ui.PANEL_HINT); textSize = 12.5f; maxWidth = Ui.dp(ctx, 300)
                         setPadding(0, Ui.dp(ctx, 3), 0, Ui.dp(ctx, 8))
                     })
+                    // Qué hacer al ver esta pantalla.
+                    val actionRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, Ui.dp(ctx, 8)) }
+                    fun drawActions() {
+                        actionRow.removeAllViews()
+                        DcAction.entries.forEach { a ->
+                            actionRow.addView(Ui.pillButton(ctx, "${a.emoji} ${a.label}", if (a == action) Ui.ACCENT_LIGHT else Ui.PANEL_BTN, small = true) {
+                                action = a; drawActions()
+                            })
+                        }
+                    }
+                    drawActions()
+                    addView(actionRow)
                     addView(LinearLayout(ctx).apply {
                         orientation = LinearLayout.HORIZONTAL
-                        addView(Ui.pillButton(ctx, "✓  Guardar", Ui.GREEN) { onSave(RectF(picker.rect)) })
+                        addView(Ui.pillButton(ctx, "✓  Guardar", Ui.GREEN) { onSave(RectF(picker.rect), action) })
                         addView(Ui.pillButton(ctx, "Toda la pantalla", Ui.PANEL_BTN, small = true) {
                             picker.rect.set(0f, 0f, 1f, 1f); picker.invalidate()
                         })
