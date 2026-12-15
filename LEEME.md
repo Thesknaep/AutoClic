@@ -1,4 +1,4 @@
-# AutoClic 2.3
+# AutoClic 2.3.1
 
 Toques automáticos para Android, pensados para mantener activo un personaje en un juego
 (por ejemplo, un servidor de GTA San Andreas) sin tocar el servidor.
@@ -52,9 +52,18 @@ Requiere **Android 8.0 o superior**.
 2. Ajustes → Ajustes adicionales → Opciones de desarrollador → activa **Depuración USB**
    e **Instalar vía USB**.
 3. Conecta el teléfono, acepta el aviso y ejecuta:
-   `adb install -r AutoClic-v2.3.apk`
+   `adb install -r AutoClic-v2.3.1.apk`
 
 **Huawei y teléfonos sin Play Protect:** copia el APK al teléfono e instálalo.
+
+**¿Tenías la 2.3 o anterior?** Desde la 2.3.1 la app se firma con la llave propia del autor,
+así que hay que desinstalar la versión vieja **una sola vez**:
+1. En la versión vieja (2.3): ⚙️ → **Exportar perfiles**.
+2. Desinstala AutoClic e instala la 2.3.1.
+3. ⚙️ → **Importar perfiles**. De ahí en adelante, las actualizaciones se instalan encima.
+
+Huella de la firma oficial (SHA-256):
+`d2a066b16809a4e7c9c4f6757ee06051e46a88be0909ae59df793f04e6fac626`
 
 ## Primer uso
 1. Abre AutoClic → **Activar permiso** → AutoClic → actívalo.
