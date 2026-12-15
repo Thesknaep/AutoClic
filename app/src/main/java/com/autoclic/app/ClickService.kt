@@ -409,12 +409,12 @@ class ClickService : AccessibilityService() {
             if (joy == null) emptyList() else {
                 val r = dp(p.joySizeDp).toFloat()
                 val dur = if (s.randomDur) Random.nextInt(s.ms, s.msMax + 1) else s.ms
-                // Tamaño de la vuelta: empujar poco el joystick (camina despacio) y girarlo rápido hace
-                // que el personaje dé vueltas sobre su propio eje; empujar más y girar lento, un círculo grande.
+                // El joystick se empuja casi hasta el borde (si se empuja poco, el juego no lo nota).
+                // "Vuelta en el lugar": una vuelta rápida (lo que dure el paso); el personaje gira y queda casi donde estaba.
                 val (push, lap) = when (s.circle) {
-                    0 -> 0.45f to Random.nextLong(800, 1200)
-                    1 -> 0.7f to Random.nextLong(1800, 2600)
-                    else -> 1f to Random.nextLong(3200, 4800)
+                    0 -> 0.9f to dur.toLong().coerceIn(1500L, 3000L)
+                    1 -> 1f to Random.nextLong(3000, 4000)
+                    else -> 1f to Random.nextLong(5000, 7000)
                 }
                 listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r * push, dur.toLong().coerceAtLeast(1000L),
                     lapMs = lap, clockwise = Random.nextBoolean())))))

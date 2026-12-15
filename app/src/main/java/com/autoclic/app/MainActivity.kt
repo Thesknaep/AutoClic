@@ -353,6 +353,13 @@ class MainActivity : Activity() {
     /** Agrega cada perfil de la zona privada una sola vez (si lo borras, no vuelve solo). */
     private fun addPresetsOnce() {
         val mine = Store.private(this)
+        // Perfiles de versiones anteriores: se actualizan sus pasos una vez.
+        if (Store.presetVersion(this) < Profile.PRESET_VERSION) {
+            mine.firstOrNull { it.name == Profile.SAMP_CIRCLES_NAME }?.let { old ->
+                old.routine = Profile.sampCirclesSteps(); old.firstNow = true; Store.save(this, old)
+            }
+            Store.setPresetVersion(this, Profile.PRESET_VERSION)
+        }
         Profile.privatePresets().forEach { pr ->
             val key = "preset_" + pr.name
             if (!Store.mark(this, key)) {
@@ -1278,7 +1285,7 @@ class MainActivity : Activity() {
                     }
                 }
                 drawSizes(); box.addView(sizes)
-                box.addView(Ui.text(this, "\"Girar en el mismo lugar\": el personaje da vueltas sobre su propio eje. Si en tu juego se desplaza un poco, prueba con \"Círculo pequeño\". Ej.: 120 y hasta 180 → gira entre 2 y 3 minutos. Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
+                box.addView(Ui.text(this, "\"Vuelta en el lugar\": da una vuelta rápida en lo que dure el paso (2 s = una vuelta) y queda casi donde estaba. Si dura más, da más vueltas. Cada vez gira hacia un lado distinto. Usa el círculo \"Joystick\": ponlo justo en el centro del joystick del juego.",
                     12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
             }
             StepKind.TAP -> {

@@ -67,7 +67,7 @@ class RStep(
             dir = runCatching { Dir.valueOf(o.optString("dir")) }.getOrDefault(Dir.LEFT),
             ms = o.optInt("ms", 2000), marker = o.optString("marker"), msMax = o.optInt("msMax", 0), circle = o.optInt("circle", 0),
         )
-        val CIRCLE_NAMES = listOf("Girar en el mismo lugar", "Círculo pequeño", "Círculo grande")
+        val CIRCLE_NAMES = listOf("Vuelta en el lugar", "Círculo pequeño", "Círculo grande")
         fun markerTitle(m: String) = if (m.startsWith("tap")) "Botón ${m.removePrefix("tap")}" else m
     }
 }
@@ -328,17 +328,22 @@ class Profile(
         const val SAMP_BORED_NAME = "SA-MP · Aburrida"
         const val SAMP_CIRCLES_NAME = "SA-MP · Caminar en círculos"
 
+        /** Versión de los perfiles de la zona privada: si sube, se actualizan los que ya estaban guardados. */
+        const val PRESET_VERSION = 2
+
         /**
-         * Perfil privado de SA-MP: el personaje camina en círculo sin parar durante 2 a 3 minutos
-         * (al azar) y lo repite cada 1 a 60 minutos (al azar: a veces 10, a veces 30, a veces 50…). Sin fin.
+         * Perfil privado de SA-MP: el personaje da UNA vuelta corta (unos 2 segundos) y espera
+         * entre 3 y 40 minutos al azar (a veces 3, a veces 10, 20, 40…). Sin fin.
          */
         fun sampCircles() = Profile(
             name = SAMP_CIRCLES_NAME, mode = Mode.ROUTINE, priv = true,
-            routine = mutableListOf(
-                RStep(kind = StepKind.CIRCLE, waitSec = 60, waitMaxSec = 60 * 60, ms = 120_000, msMax = 180_000),
-            ),
+            routine = sampCirclesSteps(),
             routineLoops = 0, routineMaxMin = 0, firstNow = true,
             reopen = true, reopenAfterMin = 3,
+        )
+
+        fun sampCirclesSteps() = mutableListOf(
+            RStep(kind = StepKind.CIRCLE, waitSec = 3 * 60, waitMaxSec = 40 * 60, ms = 2000, msMax = 2600, circle = 0),
         )
 
         /** Perfiles que trae la zona privada. */
@@ -492,6 +497,9 @@ object Store {
     fun setLast(ctx: Context, id: String) = prefs(ctx).edit().putString("last", id).apply()
 
     /** Pasos de "Preparar el teléfono" que no se pueden comprobar solos. */
+    fun presetVersion(ctx: Context) = prefs(ctx).getInt("preset_version", 1)
+    fun setPresetVersion(ctx: Context, v: Int) = prefs(ctx).edit().putInt("preset_version", v).apply()
+
     fun mark(ctx: Context, key: String) = prefs(ctx).getBoolean("setup_$key", false)
     fun setMark(ctx: Context, key: String, v: Boolean) = prefs(ctx).edit().putBoolean("setup_$key", v).apply()
 }
