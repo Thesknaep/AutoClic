@@ -336,7 +336,6 @@ class MainActivity : Activity() {
                         if (ok) {
                             if (keep.isChecked) Lock.remember(this) else Lock.forget(this)
                             d.dismiss()
-                            if (Store.private(this).none { it.name == Profile.SAMP_BORED_NAME }) Store.save(this, withSamp(Profile.sampBored()))
                             renderPrivate()
                         } else {
                             pass.setText("")
@@ -349,6 +348,18 @@ class MainActivity : Activity() {
             }
         }
         d.show()
+    }
+
+    /** Agrega cada perfil de la zona privada una sola vez (si lo borras, no vuelve solo). */
+    private fun addPresetsOnce() {
+        val mine = Store.private(this)
+        Profile.privatePresets().forEach { pr ->
+            val key = "preset_" + pr.name
+            if (!Store.mark(this, key)) {
+                if (mine.none { it.name == pr.name }) Store.save(this, withSamp(pr))
+                Store.setMark(this, key, true)
+            }
+        }
     }
 
     /** Si SA-MP está instalado, lo deja elegido como juego del perfil. */
@@ -366,6 +377,7 @@ class MainActivity : Activity() {
     private fun renderPrivate() {
         if (!Lock.unlocked) { screen = Page.HOME; renderHome(); return }
         screen = Page.PRIVATE
+        addPresetsOnce()
         editing = null
         val profiles = Store.private(this)
         page {
@@ -393,9 +405,12 @@ class MainActivity : Activity() {
             })
             if (profiles.isEmpty()) addView(Ui.text(context, "No hay perfiles privados.", 15f, Ui.TEXT2).apply { setPadding(dp(4), 0, 0, dp(10)) })
             profiles.forEach { addView(profileCard(it, false)) }
-            if (profiles.none { it.name == Profile.SAMP_BORED_NAME }) addView(Ui.secondaryButton(context, "＋  Agregar el perfil SA-MP \"Aburrida\"") {
-                Store.save(context, withSamp(Profile.sampBored())); renderPrivate()
-            })
+            Profile.privatePresets().filter { pr -> profiles.none { it.name == pr.name } }.forEach { pr ->
+                addView(Ui.secondaryButton(context, "＋  Agregar \"${pr.name}\"") {
+                    Store.save(context, withSamp(pr)); renderPrivate()
+                })
+                gap(6)
+            }
             gap(18)
             if (Lock.isRemembered(context)) {
                 addView(Ui.text(context, "✓ Este teléfono recuerda tu sesión", 13.5f, Ui.GREEN, bold = true).apply {
@@ -1217,6 +1232,7 @@ class MainActivity : Activity() {
 
         var text: EditText? = null
         var durSec: EditText? = null
+        var durMax: EditText? = null
         var dir = st.dir
         when (st.kind) {
             StepKind.CHAT -> {
@@ -1240,12 +1256,16 @@ class MainActivity : Activity() {
                 drawDirs(); box.addView(dirs)
                 box.addView(sub("Durante"))
                 durSec = num(st.ms / 1000, "2"); box.addView(row(durSec to "segundos"))
+                box.addView(Ui.text(this, "Al azar hasta (opcional):", 13.5f, Ui.TEXT2).apply { setPadding(0, dp(8), 0, dp(4)) })
+                durMax = num(if (st.randomDur) st.msMax / 1000 else 0, "—"); box.addView(row(durMax!! to "segundos"))
                 box.addView(Ui.text(this, "Usa el círculo \"Joystick\" del juego.", 12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
             }
             StepKind.CIRCLE -> {
                 box.addView(sub("Durante"))
                 durSec = num(st.ms / 1000, "8"); box.addView(row(durSec to "segundos"))
-                box.addView(Ui.text(this, "Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
+                box.addView(Ui.text(this, "Al azar hasta (opcional):", 13.5f, Ui.TEXT2).apply { setPadding(0, dp(8), 0, dp(4)) })
+                durMax = num(if (st.randomDur) st.msMax / 1000 else 0, "—"); box.addView(row(durMax!! to "segundos"))
+                box.addView(Ui.text(this, "Ej.: 120 y hasta 180 → camina entre 2 y 3 minutos. Gira el joystick dando vueltas (cada vez en un sentido y a un ritmo un poco distinto). Usa el círculo \"Joystick\".",
                     12.5f, Ui.TEXT2).apply { setPadding(0, dp(6), 0, 0) })
             }
             StepKind.TAP -> {
@@ -1269,11 +1289,15 @@ class MainActivity : Activity() {
                 durSec?.let {
                     val sec = it.text.toString().toIntOrNull() ?: 0
                     st.ms = when (st.kind) {
-                        StepKind.MOVE, StepKind.CIRCLE -> sec.coerceIn(1, 120) * 1000
+                        StepKind.MOVE, StepKind.CIRCLE -> sec.coerceIn(1, 600) * 1000
                         else -> sec.coerceIn(0, 60) * 1000
                     }
                 }
                 st.dir = dir
+                durMax?.let {
+                    val mx = (it.text.toString().toIntOrNull() ?: 0).coerceAtMost(600) * 1000
+                    st.msMax = if (mx > st.ms) mx else 0
+                }
                 if (st.kind == StepKind.CHAT && st.text.isEmpty()) {
                     Toast.makeText(this, "Escribe qué mandar al chat", Toast.LENGTH_SHORT).show(); return@setPositiveButton
                 }

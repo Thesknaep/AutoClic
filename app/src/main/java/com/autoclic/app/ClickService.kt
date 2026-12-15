@@ -400,14 +400,16 @@ class ClickService : AccessibilityService() {
             if (joy == null || s.dir == Dir.CUSTOM) emptyList() else {
                 val r = dp(p.joySizeDp).toFloat()
                 val to = PointF(joy.x + s.dir.dx * r, joy.y + s.dir.dy * r)
-                listOf(Item.Gest(listOf(G.group(0, G.hold(joy, to, s.ms.toLong().coerceAtLeast(200L))))))
+                val dur = if (s.randomDur) Random.nextInt(s.ms, s.msMax + 1) else s.ms
+                listOf(Item.Gest(listOf(G.group(0, G.hold(joy, to, dur.toLong().coerceAtLeast(200L))))))
             }
         }
         StepKind.CIRCLE -> {
             val joy = m("joy")
             if (joy == null) emptyList() else {
                 val r = dp(p.joySizeDp).toFloat()
-                listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r, s.ms.toLong().coerceAtLeast(1000L),
+                val dur = if (s.randomDur) Random.nextInt(s.ms, s.msMax + 1) else s.ms
+                listOf(Item.Gest(listOf(G.group(0, G.circle(joy, r, dur.toLong().coerceAtLeast(1000L),
                     lapMs = Random.nextLong(3200, 4800), clockwise = Random.nextBoolean())))))
             }
         }

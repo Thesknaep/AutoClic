@@ -40,11 +40,15 @@ class RStep(
     var dir: Dir = Dir.LEFT,
     var ms: Int = 2000,
     var marker: String = "",
+    var msMax: Int = 0,               // moverse/círculos: si es mayor que ms, dura al azar entre ambos
 ) {
+    val randomDur get() = msMax > ms
+    private fun durText() = if (randomDur) "${fmtDur(ms)} a ${fmtDur(msMax)}" else fmtDur(ms)
+    private fun fmtDur(v: Int) = if (v >= 60_000 && v % 1000 == 0) fmtInterval(v / 1000) else fmtMs(v)
     fun label(): String = when (kind) {
         StepKind.CHAT -> "Escribir \"${text.ifBlank { "…" }}\""
-        StepKind.MOVE -> "Moverse ${dir.arrow} ${fmtMs(ms)}"
-        StepKind.CIRCLE -> "Caminar en círculos ${fmtMs(ms)}"
+        StepKind.MOVE -> "Moverse ${dir.arrow} ${durText()}"
+        StepKind.CIRCLE -> "Caminar en círculos ${durText()}"
         StepKind.TAP -> "Tocar \"${markerTitle(marker)}\"" + if (ms > 0) " (mantener ${fmtMs(ms)})" else ""
         StepKind.REC -> "Reproducir la grabación"
     }
@@ -53,14 +57,14 @@ class RStep(
     fun waitText() = if (randomWait) "${fmtInterval(waitSec)} a ${fmtInterval(waitMaxSec)} (al azar)" else fmtInterval(waitSec)
 
     fun toJson(): JSONObject = JSONObject().put("kind", kind.name).put("waitSec", waitSec).put("waitMaxSec", waitMaxSec).put("text", text)
-        .put("dir", dir.name).put("ms", ms).put("marker", marker)
+        .put("dir", dir.name).put("ms", ms).put("marker", marker).put("msMax", msMax)
 
     companion object {
         fun fromJson(o: JSONObject) = RStep(
             kind = runCatching { StepKind.valueOf(o.optString("kind")) }.getOrDefault(StepKind.CHAT),
             waitSec = o.optInt("waitSec", 300), waitMaxSec = o.optInt("waitMaxSec", 0), text = o.optString("text"),
             dir = runCatching { Dir.valueOf(o.optString("dir")) }.getOrDefault(Dir.LEFT),
-            ms = o.optInt("ms", 2000), marker = o.optString("marker"),
+            ms = o.optInt("ms", 2000), marker = o.optString("marker"), msMax = o.optInt("msMax", 0),
         )
         fun markerTitle(m: String) = if (m.startsWith("tap")) "Botón ${m.removePrefix("tap")}" else m
     }
@@ -320,6 +324,23 @@ class Profile(
 
         /** Plantillas para crear perfiles nuevos. */
         const val SAMP_BORED_NAME = "SA-MP · Aburrida"
+        const val SAMP_CIRCLES_NAME = "SA-MP · Caminar en círculos"
+
+        /**
+         * Perfil privado de SA-MP: el personaje camina en círculo sin parar durante 2 a 3 minutos
+         * (al azar) y lo repite cada 1 a 60 minutos (al azar: a veces 10, a veces 30, a veces 50…). Sin fin.
+         */
+        fun sampCircles() = Profile(
+            name = SAMP_CIRCLES_NAME, mode = Mode.ROUTINE, priv = true,
+            routine = mutableListOf(
+                RStep(kind = StepKind.CIRCLE, waitSec = 60, waitMaxSec = 60 * 60, ms = 120_000, msMax = 180_000),
+            ),
+            routineLoops = 0, routineMaxMin = 0, firstNow = true,
+            reopen = true, reopenAfterMin = 3,
+        )
+
+        /** Perfiles que trae la zona privada. */
+        fun privatePresets() = listOf(sampBored(), sampCircles())
 
         /**
          * Perfil privado de SA-MP: cada 30 a 60 minutos (al azar) camina en círculos unos segundos
